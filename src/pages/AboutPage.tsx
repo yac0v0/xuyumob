@@ -232,7 +232,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           </a>
           <a
             className="provider-row"
-            href="https://github.com/ya-chang/xuyumob/issues"
+            href="https://github.com/yac0v0/xuyumob/issues"
             target="_blank"
             rel="noopener noreferrer"
             data-testid="p15-issues"

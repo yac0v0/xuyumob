@@ -15,7 +15,7 @@ describe("compareSemver", () => {
 describe("isOfficialAuthor", () => {
   const official = {
     author: "絮语官方",
-    downloadUrl: "https://github.com/ya-chang/xuyumob/releases/download/v1.0.24/liquid-glass.xuyu-plugin",
+    downloadUrl: "https://github.com/yac0v0/xuyumob/releases/download/v1.0.24/liquid-glass.xuyu-plugin",
   };
   it("市场官方域 + 官方作者才挂徽标", () => {
     expect(isOfficialAuthor(official, true)).toBe(true);

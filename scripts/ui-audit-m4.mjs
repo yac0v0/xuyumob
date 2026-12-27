@@ -123,7 +123,7 @@ const MOCK_INJECT = `(() => {
     backup_auto_run: null,
     // P15 更新链路（M4-C）
     update_check: { manifest: { version: "1.0.1", versionCode: 1000005,
-      apkUrl: "https://github.com/ya-chang/xuyumob/releases/download/v1.0.1/xuyu-1.0.1-universal-release.apk",
+      apkUrl: "https://github.com/yac0v0/xuyumob/releases/download/v1.0.1/xuyu-1.0.1-universal-release.apk",
       sha256: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
       minSystem: "Android 10 (API 29)", releaseNotes: "示例更新说明（构造数据）" },
       isNewer: true, currentVersionCode: 1000004 },

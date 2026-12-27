@@ -13,7 +13,7 @@ use crate::state::AppState;
 /// 清单源（M5）：GitHub raw 真源为唯一清单源。原 xuyu.lxi.be 镜像位长期未上线，
 /// M5 明确弃用（见《发布流程》），不再作为清单源，避免死链等待超时。
 const MANIFEST_URLS: &[&str] =
-    &["https://raw.githubusercontent.com/ya-chang/xuyumob/main/docs/release/version.json"];
+    &["https://raw.githubusercontent.com/yac0v0/xuyumob/main/docs/release/version.json"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
