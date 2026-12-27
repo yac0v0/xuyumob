@@ -144,6 +144,9 @@ impl SqliteMemoryStore {
                 method: String::new(),
                 tokens: None,
                 title,
+                vec_cache: Vec::new(),
+                disc_cache: None,
+                key_cache: None,
             });
         }
 
@@ -193,6 +196,9 @@ impl SqliteMemoryStore {
                 method,
                 tokens: token_count,
                 title: String::new(),
+                vec_cache: Vec::new(),
+                disc_cache: None,
+                key_cache: None,
             });
         }
 

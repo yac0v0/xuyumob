@@ -822,6 +822,9 @@ fn memory_save_with_summaries_persists_and_wipe_respects_fk() {
         method: "local".to_string(),
         tokens: Some(10),
         title: String::new(),
+        vec_cache: Vec::new(),
+        disc_cache: None,
+        key_cache: None,
     });
     store.save_session(&fid, &sess);
     let loaded = store.load_session(&fid);
