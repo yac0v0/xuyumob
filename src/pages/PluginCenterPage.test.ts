@@ -21,6 +21,8 @@ describe("isOfficialAuthor", () => {
     expect(isOfficialAuthor(official, true)).toBe(true);
     expect(isOfficialAuthor({ ...official, downloadUrl: "https://evil.example/x.xuyu-plugin" }, true)).toBe(false);
     expect(isOfficialAuthor({ ...official, downloadUrl: "https://github.com/other/x/releases/x" }, true)).toBe(false);
+    // 双信任：改名前旧包的 /ya-chang/ 下载地址仍挂官方徽标
+    expect(isOfficialAuthor({ ...official, downloadUrl: "https://github.com/ya-chang/xuyumob/releases/download/v1.0.24/liquid-glass.xuyu-plugin" }, true)).toBe(true);
     expect(isOfficialAuthor(official, false)).toBe(false);
     expect(isOfficialAuthor({ author: "絮语官方", trust: "official" }, false)).toBe(true);
   });

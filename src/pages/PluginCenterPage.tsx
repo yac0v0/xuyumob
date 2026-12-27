@@ -111,8 +111,10 @@ export function isOfficialAuthor(
   // 任意条目写 author=絮语官方 + 外链包不得挂官方徽标（展示防冒充）。
   try {
     const u = new URL(item.downloadUrl ?? "");
+    // 双信任：改名前旧包写的 /ya-chang/ 与新名 /yac0v0/ 同等认作官方域。
     return u.protocol === "https:"
-      && ((u.hostname === "github.com" && u.pathname.startsWith("/yac0v0/"))
+      && ((u.hostname === "github.com"
+          && (u.pathname.startsWith("/yac0v0/") || u.pathname.startsWith("/ya-chang/")))
         || u.hostname === "xuyu.lxi.be");
   } catch {
     return false;
