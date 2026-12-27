@@ -3,9 +3,9 @@
 CI（GitHub Actions）产物 `xuyu-arm64-apk` 下载后重命名为 `xuyu-<版本>-arm64.apk`，然后：
 
 ```bash
-gh release create v1.0.1 xuyu-1.0.1-arm64.apk --repo ya-chang/xuyumob --title "絮语移动端 v1.0.1" --notes-file release-notes.md
+gh release create v1.0.1 xuyu-1.0.1-arm64.apk --repo yac0v0/xuyumob --title "絮语移动端 v1.0.1" --notes-file release-notes.md
 # 已有 release 时追加资产：
-gh release upload v1.0.1 xuyu-1.0.1-arm64.apk --repo ya-chang/xuyumob --clobber
+gh release upload v1.0.1 xuyu-1.0.1-arm64.apk --repo yac0v0/xuyumob --clobber
 sha256sum xuyu-1.0.1-arm64.apk  # 回填 docs/release/version.json 的 sha256
 ```
 

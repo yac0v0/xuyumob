@@ -29,7 +29,7 @@
  * 选项：
  *   --stage <dir>     stage 目录（默认 <仓库>/../stage，不存在则 <仓库>/stage）
  *   --root <dir>      work-tree 根（默认脚本所在仓库根）
- *   --repo <o/n>      GitHub 仓库（默认 $STAGE_SYNC_REPO 或 ya-chang/xuyumob）
+ *   --repo <o/n>      GitHub 仓库（默认 $STAGE_SYNC_REPO 或 yac0v0/xuyumob）
  *   --ref <ref>       分支/tag/sha（默认仓库默认分支）
  *   --remote-dir <d>  离线模式：用本地目录快照冒充远端 HEAD（测试/无网时）
  *   --json            机器可读输出
@@ -74,7 +74,7 @@ function parseArgs(argv) {
     opts.stage = existsSync(sibling) ? sibling : path.resolve(opts.root, "stage");
   }
   opts.stage = path.resolve(opts.stage);
-  opts.repo = opts.repo ?? process.env.STAGE_SYNC_REPO ?? "ya-chang/xuyumob";
+  opts.repo = opts.repo ?? process.env.STAGE_SYNC_REPO ?? "yac0v0/xuyumob";
   if (opts.remoteDir) opts.remoteDir = path.resolve(opts.remoteDir);
   return opts;
 }
