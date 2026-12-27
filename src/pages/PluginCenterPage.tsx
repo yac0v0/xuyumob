@@ -30,7 +30,7 @@ import type { FriendListItem } from "../lib/api";
  *  GitHub 仓库根 raw 第一（实测可达），官网 /plugins/ 第二；
  *  cdn.xuyu.lxi.be 为死源（空回复，每次刷新白等超时）已移除。 */
 const REGISTRY_SOURCES = [
-  "https://raw.githubusercontent.com/ya-chang/xuyumob/main/plugins-registry.json",
+  "https://raw.githubusercontent.com/yac0v0/xuyumob/main/plugins-registry.json",
   "https://xuyu.lxi.be/plugins/registry.json",
 ];
 const CACHE_KEY = STORAGE_KEYS.pluginRegistryCache;
@@ -112,7 +112,7 @@ export function isOfficialAuthor(
   try {
     const u = new URL(item.downloadUrl ?? "");
     return u.protocol === "https:"
-      && ((u.hostname === "github.com" && u.pathname.startsWith("/ya-chang/"))
+      && ((u.hostname === "github.com" && u.pathname.startsWith("/yac0v0/"))
         || u.hostname === "xuyu.lxi.be");
   } catch {
     return false;
