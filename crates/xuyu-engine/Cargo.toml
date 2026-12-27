@@ -30,7 +30,7 @@ regex = "1"
 tokio = { version = "1", features = ["sync", "macros", "rt", "net", "io-util", "time"] }
 futures-util = "0.3"
 # 絮记记忆核（2026-12-27 接入）：memory.rs 已变再导出垫片，核升级改 tag。
-xuji-core = { git = "https://github.com/ya-chang/xuji", tag = "v0.3.1" }
+xuji-core = { git = "https://github.com/yac0v0/xuji", tag = "v0.3.2" }
 
 [dev-dependencies]
 tempfile = "3"

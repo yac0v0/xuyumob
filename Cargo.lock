@@ -4743,8 +4743,8 @@ dependencies = [
 
 [[package]]
 name = "xuji-core"
-version = "0.3.1"
-source = "git+https://github.com/ya-chang/xuji?tag=v0.3.1#d5387b3357d1f4512312625d1f5caba5e122aac4"
+version = "0.3.2"
+source = "git+https://github.com/yac0v0/xuji?tag=v0.3.2#638dcd99daa76bbc34279dad61f9684d4be6a3ff"
 dependencies = [
  "regex",
  "serde",
@@ -4753,7 +4753,7 @@ dependencies = [
 
 [[package]]
 name = "xuyu-engine"
-version = "1.0.32"
+version = "1.0.33"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4780,7 +4780,7 @@ dependencies = [
 
 [[package]]
 name = "xuyumob"
-version = "1.0.32"
+version = "1.0.33"
 dependencies = [
  "base64 0.22.1",
  "chrono",
