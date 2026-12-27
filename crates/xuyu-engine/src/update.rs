@@ -249,7 +249,7 @@ mod tests {
         r#"{
             "version": "1.0.1",
             "versionCode": 1000005,
-            "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.1/xuyu.apk",
+            "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.1/xuyu.apk",
             "sha256": "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
             "minSystem": "Android 8.0 (API 26)",
             "releaseNotes": "测试"
@@ -294,7 +294,7 @@ mod tests {
         assert!(!is_trusted_apk_url("https://github.com:443@evil.example/x.apk"));
         assert!(!is_trusted_apk_url("https://objects.githubusercontent.com:@evil.example/x.apk"));
         assert!(!is_trusted_apk_url("https://a@b@github.com/x.apk"), "多重 @ 一律拒绝");
-        assert!(is_trusted_apk_url("https://github.com/ya-chang/xuyumob/releases/download/v1/x.apk"));
+        assert!(is_trusted_apk_url("https://github.com/yac0v0/xuyumob/releases/download/v1/x.apk"));
         assert!(!is_trusted_apk_url("https://evil.example/x.apk"));
     }
 }

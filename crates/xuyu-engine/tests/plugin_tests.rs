@@ -501,8 +501,8 @@ fn audit_registry_optional_fields_and_dup_ids_rejected() {
     let base = serde_json::json!([{
         "id":"liquid-glass","name":"液态玻璃","version":"1.2.0","kind":"theme",
         "author":"絮语官方","description":"d","permissions":["外观主题变量"],"size":1201,
-        "downloadUrl":"https://github.com/ya-chang/xuyumob/releases/download/v1.0.24/liquid-glass.xuyu-plugin",
-        "previewUrl":"https://github.com/ya-chang/xuyumob/releases/download/v1.0.24/liquid-glass-preview.png",
+        "downloadUrl":"https://github.com/yac0v0/xuyumob/releases/download/v1.0.24/liquid-glass.xuyu-plugin",
+        "previewUrl":"https://github.com/yac0v0/xuyumob/releases/download/v1.0.24/liquid-glass-preview.png",
         "sha256":"8651e1d24af1319f77a654908f03c8b81e025c8b23b0436de2ba7e177fc23669"
     }]);
     assert!(check_registry_items(&base).is_ok());

@@ -8,7 +8,7 @@
 
 关键词：AI陪伴 · 角色卡 · 世界书 · 本地优先 · BYOK · 酒馆变体 · 虚拟社交
 
-下载：[GitHub Releases](https://github.com/ya-chang/xuyumob/releases) · 桌面端与官网：[xuyu.lxi.be](https://xuyu.lxi.be)
+下载：[GitHub Releases](https://github.com/yac0v0/xuyumob/releases) · 桌面端与官网：[xuyu.lxi.be](https://xuyu.lxi.be)
 
 > 当前代码版本 **1.0.29**（versionCode `1000039`，以 `version.json` 为准；GitHub Release 最新已发布版以 Releases 页为准）。每版发布必须改版本号并 git 提交留痕，防回退找不到版本。
 

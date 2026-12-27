@@ -217,7 +217,7 @@ def sign(entries):  # entries: {name: bytes}，不含 manifest.json
 | unverified | 未签名/签名无效/落盘被篡改 | 全部挂点不注入、禁自动更新 |
 
 - `author` 写「絮语官方」**不提升等级**；市场徽标还要下载源在
-  `github.com/ya-chang/` 或 `xuyu.lxi.be`。不要冒充官方。
+  `github.com/yac0v0/` 或 `xuyu.lxi.be`。不要冒充官方。
 - 官方钉扎表在项目代码里（`OFFICIAL_SIGNATURE_PINS`），摘要覆盖全部 manifest
   字段（含 ui、variants）+ 内容签名。**新官方包/官方包改版要进钉扎表，
   本质需要项目发版**——这是第 0 节例外③的规划事项：攒批随项目版本走，
@@ -245,8 +245,8 @@ App 按三源降级拉取（https only）。每条：
   "id": "liquid-glass", "name": "液态玻璃", "version": "1.2.2", "kind": "theme",
   "author": "絮语官方", "description": "装上后的效果一句话",
   "permissions": ["外观主题变量"], "size": 1367,
-  "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/liquid-glass.xuyu-plugin",
-  "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/liquid-glass-preview.png",
+  "downloadUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.27/liquid-glass.xuyu-plugin",
+  "previewUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.27/liquid-glass-preview.png",
   "sha256": "<包文件 SHA-256，64 位 hex>"
 }
 ```
