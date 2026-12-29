@@ -1724,3 +1724,8 @@
 .chat-page .chiprow button[aria-pressed="true"] {
   background: var(--accent); color: var(--accent-ink); font-weight: 600;
 }
+
+/* 思考档位：顶栏名字下小字（模型 · 思考X），点按弹抽屉切换 */
+.chat-page .chat-topbar__id { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.chat-page .chat-topbar__id .chat-topbar__friend { flex: none; min-height: 0; }
+.chat-page .chat-topbar__model { border: none; background: transparent; padding: 0; text-align: left; font-size: 11px; line-height: 14px; color: var(--ink-3, #8a8f98); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

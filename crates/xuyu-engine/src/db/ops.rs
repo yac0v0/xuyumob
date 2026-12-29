@@ -154,6 +154,9 @@ pub struct ModelBinding {
     pub model: Option<String>,
     #[serde(alias = "context_window")]
     pub context_window: Option<i64>,
+    /// 思考档位（按好友保存，2026-12-27 定版）：none/low/high/max，缺省 none=关闭。
+    #[serde(default, alias = "thinking_effort", skip_serializing_if = "Option::is_none")]
+    pub thinking_effort: Option<String>,
 }
 
 impl ModelBinding {
@@ -182,6 +185,7 @@ pub fn parse_model_binding(raw: Option<&str>) -> Option<ModelBinding> {
         provider_id: s.to_string(),
         model: None,
         context_window: None,
+        thinking_effort: None,
     })
 }
 

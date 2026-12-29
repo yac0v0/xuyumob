@@ -188,6 +188,8 @@ export interface ModelBinding {
   providerId: string;
   model: string | null;
   contextWindow: number | null;
+  /** 思考档位（按好友保存）：none/low/high/max，缺省 none=关闭 */
+  thinkingEffort: import("./thinkingEffort").ThinkingEffort;
 }
 
 export interface FriendView {
@@ -263,7 +265,7 @@ function hydrateBinding(raw: string | null): ModelBinding | null {
   const v = safeParse<Record<string, unknown>>(raw, {});
   if (!v || typeof v !== "object" || !("providerId" in v) && !("provider_id" in v)) {
     // M0 遗留裸 provider id 容错
-    if (trimmed && !trimmed.startsWith("{")) return { providerId: trimmed, model: null, contextWindow: null };
+    if (trimmed && !trimmed.startsWith("{")) return { providerId: trimmed, model: null, contextWindow: null, thinkingEffort: "none" };
     return null;
   }
   const pidRaw = v.providerId ?? v.provider_id;
@@ -276,6 +278,9 @@ function hydrateBinding(raw: string | null): ModelBinding | null {
     model: v.model == null ? null : String(v.model),
     // 非法窗口值（NaN/≤0）归一为未知，不让 NaN 污染占用条与预算比较
     contextWindow: windowNum != null && Number.isFinite(windowNum) && windowNum > 0 ? windowNum : null,
+    thinkingEffort: (["low", "high", "max"].includes(String(v.thinkingEffort ?? v.thinking_effort))
+      ? String(v.thinkingEffort ?? v.thinking_effort)
+      : "none") as ModelBinding["thinkingEffort"],
   };
 }
 
@@ -594,6 +599,7 @@ export interface ChatInitView {
   patSuffix: string;
   bound: boolean;
   model: string | null;
+  thinkingEffort?: string | null;
   contextWindow: number | null;
   /** M5 修复轮 P1-16：提示词包自动注入占用（估算 token，上下文占用条明示） */
   promptPackTokens: number;

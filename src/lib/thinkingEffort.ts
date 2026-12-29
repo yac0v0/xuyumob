@@ -1,0 +1,28 @@
+// 思考档位（2026-12-27 定版）：模型有档位才显示，用户选，不替用户默认烧钱。
+// DeepSeek reasoning_effort: none/low/high/max（high 为模型默认）；絮语默认关闭。
+export type ThinkingEffort = "none" | "low" | "high" | "max";
+
+export const THINKING_EFFORT_OPTIONS: Array<{
+  value: ThinkingEffort;
+  label: string;
+  desc: string;
+  badge?: string;
+}> = [
+  { value: "none", label: "关闭", desc: "最快最省，日常聊天推荐", badge: "推荐" },
+  { value: "low", label: "低", desc: "轻量思考" },
+  { value: "high", label: "高", desc: "深度思考", badge: "模型默认" },
+  { value: "max", label: "最高", desc: "最长思考，最慢最贵" },
+];
+
+export function normalizeThinkingEffort(raw: unknown): ThinkingEffort {
+  return raw === "low" || raw === "high" || raw === "max" ? raw : "none";
+}
+
+/** 模型是否支持思考档位。目前 DeepSeek 全系（flash/v4-pro 等）支持 reasoning_effort。 */
+export function supportsThinkingEffort(model: string | null | undefined): boolean {
+  return !!model && /deepseek/i.test(model);
+}
+
+export function thinkingEffortLabel(effort: ThinkingEffort): string {
+  return THINKING_EFFORT_OPTIONS.find((o) => o.value === effort)?.label ?? "关闭";
+}

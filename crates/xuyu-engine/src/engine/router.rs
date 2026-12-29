@@ -25,6 +25,8 @@ pub struct ChatRequest {
     /// 按 host 私网与否自作主张放行——旧实现是同义反复，等于没复检）。
     pub allow_private_http: bool,
     pub sampling: SamplingParams,
+    /// 思考档位 none/low/high/max；仅支持档位的模型（DeepSeek）才写入请求体。
+    pub reasoning_effort: Option<String>,
 }
 
 fn round2(value: f64) -> f64 {
@@ -80,6 +82,15 @@ fn request_body(request: &ChatRequest, stream: bool) -> Value {
     if stream {
         // M2 审计③：流式必须显式请求 usage，否则大多数服务商流里不回传用量。
         body["stream_options"] = json!({ "include_usage": true });
+    }
+    // 思考档位：仅 DeepSeek 系模型带 reasoning_effort（none=关思考）；
+    // 无档位模型不传，避免中转/网关因未知参数报错。非法值归一为 none。
+    if request.model.to_lowercase().contains("deepseek") {
+        let effort = match request.reasoning_effort.as_deref() {
+            Some(e @ ("low" | "high" | "max")) => e,
+            _ => "none",
+        };
+        body["reasoning_effort"] = json!(effort);
     }
     body
 }
@@ -744,7 +755,21 @@ mod tests {
                 frequency_penalty: 0.0,
                 presence_penalty: 0.0,
             },
+            reasoning_effort: None,
         }
+    }
+
+    #[test]
+    fn reasoning_effort_only_for_deepseek() {
+        let mut req = sample_request();
+        req.model = "deepseek-flash".to_string();
+        req.reasoning_effort = Some("low".to_string());
+        assert_eq!(request_body(&req, true)["reasoning_effort"], "low");
+        req.reasoning_effort = None;
+        assert_eq!(request_body(&req, true)["reasoning_effort"], "none");
+        req.model = "gpt-4o-mini".to_string();
+        req.reasoning_effort = Some("max".to_string());
+        assert!(request_body(&req, true).get("reasoning_effort").is_none());
     }
 
     #[test]
@@ -860,6 +885,7 @@ mod tests {
                 frequency_penalty: 0.0,
                 presence_penalty: 0.0,
             },
+            reasoning_effort: None,
         };
         let (full, _usage) = chat_stream(&request, tx).await.unwrap();
         let mut deltas = Vec::new();
@@ -975,6 +1001,7 @@ mod tests {
                 frequency_penalty: 0.0,
                 presence_penalty: 0.0,
             },
+            reasoning_effort: None,
         };
         let (full, _usage) = chat_stream(&request, tx).await.unwrap();
         let mut deltas = Vec::new();

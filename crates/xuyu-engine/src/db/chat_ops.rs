@@ -155,6 +155,15 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageRow> {
 
 /// 列出聊天消息（强制 friend 隔离；按时间正序，倒序分页由调用方翻转）。
 /// meta.kind=summary 是 LLM 摘要调用的用量记账行（M2 审计⑥），不进聊天列表。
+pub fn count_chat_messages(conn: &Connection, friend_id: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE friend_id = ?1 AND deleted_at IS NULL
+         AND (meta IS NULL OR meta NOT LIKE '%\"kind\":\"summary\"%')",
+        params![friend_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn list_chat_messages(
     conn: &Connection,
     friend_id: &str,

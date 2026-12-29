@@ -16,15 +16,15 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
 
 use xuyu_engine::db::chat_ops::{
-    delete_reply_group, ensure_conversation, get_chat_message, insert_chat_message,
-    list_chat_messages, list_reply_group, soft_delete_chat_message, usage_summary, ChatMessageRow,
-    NewChatMessage, UsageSummary,
+    count_chat_messages, delete_reply_group, ensure_conversation, get_chat_message,
+    insert_chat_message, list_chat_messages, list_reply_group, soft_delete_chat_message,
+    usage_summary, ChatMessageRow, NewChatMessage, UsageSummary,
 };
 use xuyu_engine::db::ops::{
     get_friend_full, get_provider, get_setting, list_lorebook, set_setting,
 };
 use xuyu_engine::engine::chat_engine::{
-    build_lorebook_context, stream_channel, LorebookEntryLite, SendParams,
+    build_lorebook_context_split, epoch_history_take, stream_channel, LorebookEntryLite, SendParams,
 };
 use xuyu_engine::engine::humanizer::split_message;
 use xuyu_engine::time::{new_id, now_ms};
@@ -53,6 +53,13 @@ fn history_message_limit(conn: &rusqlite::Connection, persona: &PersonaParsed) -
             .as_deref(),
     );
     (rounds as u32).saturating_mul(2)
+}
+
+/// 纪元对齐取窗条数：总数按 limit 一块对齐，块内只追加（见引擎
+/// epoch_history_take）。发送与占用估算共用，口径不分叉。
+fn epoch_take(conn: &rusqlite::Connection, friend_id: &str, limit: u32) -> u32 {
+    let total = count_chat_messages(conn, friend_id).unwrap_or(0).max(0) as usize;
+    epoch_history_take(total, limit as usize).min(u32::MAX as usize) as u32
 }
 
 /// 历史消息 Token 硬上限（压测 B7）：轮数窗口只限条数不限 Token——
@@ -496,7 +503,7 @@ pub fn context_usage_view(
     // 未设用全局 chat.recent_rounds，默认 15 轮）。
     let history_limit: u32 = history_message_limit(conn, &persona);
     let rows = trim_history_to_token_budget(
-        list_chat_messages(conn, friend_id, history_limit, None, None)
+        list_chat_messages(conn, friend_id, epoch_take(conn, friend_id, history_limit), None, None)
             .map_err(|e| format!("读取历史失败: {e}"))?,
     );
     let mut history_tokens = 0i64;
@@ -702,7 +709,7 @@ fn prepare(
     // 压测 B7：先过 Token 硬上限（无 context_window 绑定时同样生效），
     // 下方 context_window 预算裁剪在此基础上再收紧。
     let rows = trim_history_to_token_budget(
-        list_chat_messages(conn, friend_id, history_limit, None, None)
+        list_chat_messages(conn, friend_id, epoch_take(conn, friend_id, history_limit), None, None)
             .map_err(|e| format!("读取历史失败: {e}"))?,
     );
     let mut history: Vec<Value> = rows
@@ -808,7 +815,8 @@ fn prepare(
             content: e.content,
         })
         .collect();
-    let lorebook_context = build_lorebook_context(&lore_entries, &trigger_text);
+    let (lorebook_constant_context, lorebook_context) =
+        build_lorebook_context_split(&lore_entries, &trigger_text);
 
     let conversation_id = ensure_conversation(conn, friend_id).map_err(|e| e.to_string())?;
 
@@ -973,6 +981,11 @@ fn prepare(
         } else {
             Some(lorebook_context)
         },
+        lorebook_constant_context: if lorebook_constant_context.is_empty() {
+            None
+        } else {
+            Some(lorebook_constant_context)
+        },
         provider: Some(provider.name.clone()),
         model: Some(model.clone()),
         api_key: None, // 下面在锁外取 Key 后补
@@ -1019,6 +1032,7 @@ fn prepare(
                 presence_penalty: f("presencePenalty"),
             }
         }),
+        reasoning_effort: binding.thinking_effort.clone(),
     };
 
     Ok(Prepared {
@@ -1087,6 +1101,8 @@ pub struct ChatInitView {
     pub pat_suffix: String,
     pub bound: bool,
     pub model: Option<String>,
+    /// 思考档位 none/low/high/max（朋友绑定，缺省 none）。
+    pub thinking_effort: Option<String>,
     pub context_window: Option<i64>,
     /// M5 修复轮 P1-16：当前提示词包自动注入占用（估算 token，上下文占用条明示）。
     pub prompt_pack_tokens: i64,
@@ -1188,6 +1204,7 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         // 不让前端以为已绑定、发送时才报「服务商已删除」。
         bound: binding.is_some() && provider.is_some(),
         model,
+        thinking_effort: binding.as_ref().and_then(|b| b.thinking_effort.clone()),
         context_window,
         prompt_pack_tokens,
         max_output_tokens: setting_u64("token.budget.max_output_tokens", 0),
@@ -2252,6 +2269,7 @@ mod tests {
                     resting_hint: None,
                     system_prompt_override: None,
                     lorebook_context: None,
+                    lorebook_constant_context: None,
                     provider: Some("mock".to_string()),
                     model: Some("mock-model".to_string()),
                     api_key: None,
@@ -2266,6 +2284,7 @@ mod tests {
                     memory_token_budget: 600,
                     summary_token_budget: 200,
                     sampling_overrides: None,
+                    reasoning_effort: None,
                 }
             };
             let base_of = |pid: &str| -> String {
@@ -2436,6 +2455,7 @@ mod tests {
                 provider_id: PROVIDER.to_string(),
                 model: Some("mock-model".to_string()),
                 context_window: Some(128000),
+                thinking_effort: None,
             };
             insert_friend_full(
                 conn,

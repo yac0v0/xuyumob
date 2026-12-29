@@ -55,6 +55,8 @@ import {
 import { STICKERS, stickerDataUrl } from "../lib/stickers";
 import { fmtTime, plainTextPreview, renderRich, retryHintText } from "../lib/chat-format";
 import { isLongFormReply, resolveModelWindow, windowSourceLabel } from "../lib/model-window";
+import { THINKING_EFFORT_OPTIONS, normalizeThinkingEffort, supportsThinkingEffort, thinkingEffortLabel, type ThinkingEffort } from "../lib/thinkingEffort";
+import type { ModelBinding } from "../lib/api";
 import { m9Api } from "../lib/api";
 import type { ContextUsageView, MemoryEntryView, MemoryLayerStatsView, PromptPackView } from "../lib/api";
 import { compressImage } from "../lib/image";
@@ -663,6 +665,8 @@ export function ChatPage({
     friendIdProp || (nav.route as { friendId?: string }).friendId || "friend-1";
 
   const [init, setInit] = useState<ChatInitView | null>(null);
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [binding, setBinding] = useState<ModelBinding | null>(null);
   // 拍一拍（1.0.19 恢复）：系统行本地呈现；朋友后缀以后端 chat_init 为准，
   // 本地镜像先行即时呈现、init 返回精确校准；自己后缀读全局 me.pat_suffix。
   const [patLines, setPatLines] = useState<Array<{ id: number; text: string }>>([]);
@@ -1006,6 +1010,7 @@ export function ChatPage({
     if (seq !== loadSeqRef.current) return;
     setInit(view);
     setShowThinkingOn(view.showThinking);
+    void api.friendGet(friendId).then((v) => { if (seq === loadSeqRef.current) setBinding(v?.modelBinding ?? null); }).catch(() => undefined);
     // 拍一拍后缀以后端为准精确校准（空后缀只显示名字，不拼默认词）
     setPatSuffix(view.patSuffix ?? "");
     try { localStorage.setItem(`xuyu.chat.patSuffix.${friendId}`, view.patSuffix ?? ""); } catch { /* 镜像失败不影响 */ }
@@ -1949,6 +1954,20 @@ export function ChatPage({
     };
   };
 
+  const saveThinkingEffort = async (effort: ThinkingEffort) => {
+    if (!binding) return;
+    const prev = binding;
+    const next = { ...binding, thinkingEffort: effort };
+    setBinding(next);
+    setThinkingOpen(false);
+    try {
+      await api.friendBindModel(friendId, JSON.stringify(next));
+    } catch (e) {
+      setBinding(prev);
+      showToast(String(e));
+    }
+  };
+
   return (
     <div className="page chat-page page-push" data-testid="page-chat">
       {/* 顶栏（定版 Demo）：只留返回 / 显示名+紧贴名字的状态点 / 三点；
@@ -1957,6 +1976,7 @@ export function ChatPage({
         <button type="button" className="icon-button pressable" aria-label="返回" onClick={() => goBack("messages")}>
           <Icon name="chevron-left" size={22} />
         </button>
+        <div className="chat-topbar__id">
         <h1 className="chat-topbar__h1">
         <button
           type="button"
@@ -1973,6 +1993,18 @@ export function ChatPage({
           />
         </button>
         </h1>
+        {init.model && (
+          supportsThinkingEffort(init.model) ? (
+            <button type="button" className="chat-topbar__model pressable" data-testid="chat-thinking-entry"
+              aria-label={`思考档位${thinkingEffortLabel(normalizeThinkingEffort(binding?.thinkingEffort ?? init.thinkingEffort))}，点按切换`}
+              onClick={() => setThinkingOpen(true)}>
+              {init.model} · 思考{thinkingEffortLabel(normalizeThinkingEffort(binding?.thinkingEffort ?? init.thinkingEffort))}
+            </button>
+          ) : (
+            <span className="chat-topbar__model" data-testid="chat-model-name">{init.model}</span>
+          )
+        )}
+        </div>
         <button
           type="button"
           className="icon-button pressable"
@@ -1983,6 +2015,21 @@ export function ChatPage({
           <Icon name="more-horizontal" size={22} />
         </button>
       </header>
+      {thinkingOpen && binding && supportsThinkingEffort(init.model) && (
+        <Sheet onClose={() => setThinkingOpen(false)} testId="chat-thinking-sheet" title={<>思考档位</>}>
+          {THINKING_EFFORT_OPTIONS.map((o) => {
+            const cur = normalizeThinkingEffort(binding.thinkingEffort);
+            return (
+              <button key={o.value} type="button" className="switch-row switch-row--link pressable"
+                data-testid={`chat-thinking-${o.value}`} aria-checked={cur === o.value} role="radio"
+                onClick={() => void saveThinkingEffort(o.value)}>
+                <span>{o.label}{o.badge ? ` · ${o.badge}` : ""}<small>{o.desc}</small></span>
+                {cur === o.value && <Icon name="check" size={18} />}
+              </button>
+            );
+          })}
+        </Sheet>
+      )}
 
       <div
         className="chat-scroll"

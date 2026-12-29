@@ -48,6 +48,7 @@ import { ModelSelect } from "../components/ModelSelect";
 import { SelectSheet } from "../components/SelectSheet";
 import { PluginSlot } from "../components/PluginSlot";
 import { resolveModelWindow, windowSourceLabel, type WindowSource } from "../lib/model-window";
+import { THINKING_EFFORT_OPTIONS, supportsThinkingEffort, type ThinkingEffort } from "../lib/thinkingEffort";
 import type { ModelInfo } from "../lib/api";
 
 const REST_REPLY_OPTIONS: Array<[RestReplyMode, string, string]> = [
@@ -345,16 +346,29 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       providerId: pick.providerId,
       model: pick.model.trim(),
       contextWindow: pick.contextWindow.trim() ? Number(pick.contextWindow.trim()) : null,
+      thinkingEffort: binding?.thinkingEffort ?? "none",
     };
     setBindingSaving(true);
     try {
       await api.friendBindModel(friendId, JSON.stringify(payload));
-      setBinding({ providerId: payload.providerId, model: payload.model, contextWindow: payload.contextWindow });
+      setBinding({ providerId: payload.providerId, model: payload.model, contextWindow: payload.contextWindow, thinkingEffort: payload.thinkingEffort });
       setBindingOpen(false);
     } catch (e) {
       setBindError(String(e));
     } finally {
       setBindingSaving(false);
+    }
+  };
+
+  const saveThinkingEffort = async (effort: ThinkingEffort) => {
+    if (!binding || binding.thinkingEffort === effort) return;
+    const next = { ...binding, thinkingEffort: effort };
+    setBinding(next);
+    try {
+      await api.friendBindModel(friendId, JSON.stringify(next));
+    } catch (e) {
+      setBinding(binding);
+      setToast(String(e));
     }
   };
 
@@ -705,6 +719,25 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 </span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
+              {binding && supportsThinkingEffort(binding.model) && (
+                <div className="switch-row" data-testid="p06-thinking-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                  <span>
+                    思考档位
+                    <small>{THINKING_EFFORT_OPTIONS.find((o) => o.value === binding.thinkingEffort)?.desc}，按这位朋友保存</small>
+                  </span>
+                  <div className="segmented" role="radiogroup" aria-label="思考档位" data-testid="p06-thinking">
+                    <SegmentedThumb />
+                    {THINKING_EFFORT_OPTIONS.map((o) => (
+                      <button key={o.value} type="button" role="radio" aria-checked={binding.thinkingEffort === o.value}
+                        className={`segmented__item pressable ${binding.thinkingEffort === o.value ? "is-active" : ""}`}
+                        data-testid={`p06-thinking-${o.value}`}
+                        onClick={() => void saveThinkingEffort(o.value)}>
+                        {o.label}{o.badge ? `·${o.badge}` : ""}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
                 className="switch-row switch-row--link pressable"

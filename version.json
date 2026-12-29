@@ -1,5 +1,5 @@
 {
-  "versionName": "1.0.33",
-  "versionCode": 1000043,
+  "versionName": "1.0.34",
+  "versionCode": 1000044,
   "versionCodeRule": "versionCode = major*1000000 + minor*1000 + patch，其后每次发版用 npm run version:bump 递增 1"
 }

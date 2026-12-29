@@ -79,6 +79,8 @@ pub struct SendParams {
     pub system_prompt_override: Option<String>,
     /// 触发的世界书条目块（由 build_lorebook_context 预先算好）。
     pub lorebook_context: Option<String>,
+    /// 常驻世界书块（稳定段注入，见 build_lorebook_context_split）。
+    pub lorebook_constant_context: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub api_key: Option<String>,
@@ -105,6 +107,8 @@ pub struct SendParams {
     pub summary_token_budget: usize,
     /// 朋友高级页的采样参数覆盖（P07），最后参与融合。
     pub sampling_overrides: Option<sampling::SamplingOverrides>,
+    /// 思考档位 none/low/high/max（壳层从朋友绑定读入，缺省 none=关闭）。
+    pub reasoning_effort: Option<String>,
 }
 
 /// 供壳层创建流事件通道（避免壳层直接依赖 tokio 类型路径）。
@@ -177,6 +181,7 @@ impl SendParams {
             resting_hint: optional_string(params, "restingHint"),
             system_prompt_override: optional_string(params, "systemPromptOverride"),
             lorebook_context: optional_string(params, "lorebookContext"),
+            lorebook_constant_context: optional_string(params, "lorebookConstantContext"),
             provider: optional_string(params, "provider"),
             model: optional_string(params, "model"),
             api_key: optional_string(params, "apiKey"),
@@ -215,6 +220,7 @@ impl SendParams {
                     .as_deref(),
             ),
             sampling_overrides,
+            reasoning_effort: optional_string(params, "reasoningEffort"),
         })
     }
 }
@@ -516,8 +522,17 @@ pub struct LorebookEntryLite {
 }
 
 pub fn build_lorebook_context(entries: &[LorebookEntryLite], trigger_text: &str) -> String {
+    let (constant, triggered) = build_lorebook_context_split(entries, trigger_text);
+    [constant, triggered].into_iter().filter(|b| !b.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// 常驻/触发拆分：常驻条目字节稳定，应进 prompt 稳定前缀；触发条目逐轮变，进易变段。
+/// 旧实现两者同块排在时间/约束之后，常驻条目（上限300 token）永远不在公共前缀内，
+/// 跨小时/触发集变化时陪跑失效。排序加 content 次序键：同 priority 时顺序确定，
+/// 不依赖 DB 返回顺序（顺序抖动同样断裂缓存前缀）。
+pub fn build_lorebook_context_split(entries: &[LorebookEntryLite], trigger_text: &str) -> (String, String) {
     let mut consts: Vec<&LorebookEntryLite> = entries.iter().filter(|e| e.constant).collect();
-    consts.sort_by(|a, b| b.priority.cmp(&a.priority));
+    consts.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.content.cmp(&b.content)));
     let mut used_tokens = 0usize;
     let mut lines: Vec<String> = Vec::new();
     for entry in consts {
@@ -532,6 +547,7 @@ pub fn build_lorebook_context(entries: &[LorebookEntryLite], trigger_text: &str)
         used_tokens += cost;
         lines.push(line);
     }
+    let const_count = lines.len();
     let mut triggered: Vec<&LorebookEntryLite> = entries
         .iter()
         .filter(|e| {
@@ -541,7 +557,7 @@ pub fn build_lorebook_context(entries: &[LorebookEntryLite], trigger_text: &str)
                     .any(|kw| !kw.trim().is_empty() && trigger_text.contains(kw.trim()))
         })
         .collect();
-    triggered.sort_by(|a, b| b.priority.cmp(&a.priority));
+    triggered.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.content.cmp(&b.content)));
     let mut trigger_tokens = 0usize;
     let mut trigger_count = 0usize;
     for entry in triggered {
@@ -557,7 +573,22 @@ pub fn build_lorebook_context(entries: &[LorebookEntryLite], trigger_text: &str)
         trigger_count += 1;
         lines.push(line);
     }
-    lines.join("\n")
+    (lines[..const_count].join("\n"), lines[const_count..].join("\n"))
+}
+
+/// 历史纪元对齐（缓存命中改造）：滑动窗口每轮丢最旧一条，公共前缀在
+/// 历史首条即断裂（实测命中 11.6%）。改为纪元追加：窗口起点按
+/// limit 条一块对齐，块内只追加不丢弃（长度 limit..2limit-1），
+/// 跨块才一次性跳到新起点（压缩重置，摘要承接被丢部分）。
+/// recent_rounds/carryTurns 语义映射：仍是「至少携带轮数」，
+/// 实际携带 limit..2limit-1 条，平均约 1.5 倍。
+/// 返回应取的最近条数（total 为该朋友消息总数）。
+pub fn epoch_history_take(total: usize, limit: usize) -> usize {
+    if limit == 0 || total <= limit {
+        return total;
+    }
+    let start = (total - limit) / limit * limit;
+    total - start
 }
 
 fn truncate_chars(text: &str, cap: usize) -> String {
@@ -594,6 +625,20 @@ impl ChatEngine {
         persona_prompt: &str,
         emotion: &str,
     ) -> String {
+        let (stable, volatile) = self.build_prompt_parts(params, persona_prompt, emotion);
+        if volatile.is_empty() { stable } else { format!("{stable}\n{volatile}") }
+    }
+
+    /// 缓存结构改造（目标稳态命中≥95%）：稳定段作首条 system，字节不变；
+    /// 易变段（摘要/人设约束/触发世界书/相关记忆/时间/困倦/情绪/引用）
+    /// 由 build_messages 放到历史之后、本条之前作尾部 system——逐轮变化
+    /// 只失效自身，不再断裂稳定段+追加历史的公共前缀。
+    fn build_prompt_parts(
+        &self,
+        params: &SendParams,
+        persona_prompt: &str,
+        emotion: &str,
+    ) -> (String, String) {
         // 带标签分段组装：prompt 与上下文占用估算同源（同一批分段），
         // 估算不再漏计系统规则/时间/世界书/情绪/引用等段。
         //
@@ -619,6 +664,7 @@ impl ChatEngine {
             PersonaConstraint,
             Summary,
             Lorebook,
+            LorebookConstant,
             Memory,
             Emotion,
             Quote,
@@ -714,18 +760,34 @@ impl ChatEngine {
             map.insert(params.friend_id.clone(), injected_tokens);
         }
         if !context.core_anchors.is_empty() {
+            // 锚点定序：絮记核按 (重要度,强化次数,时间) 排序，强化次数逐轮
+            // 变化会让锚点顺序抖动、断裂稳定前缀。锚点是集合语义，注入前
+            // 按文本定序，字节稳定；集合增删才变（本就该失效）。
+            let mut anchors: Vec<&String> = context.core_anchors.iter().collect();
+            anchors.sort();
+            anchors.dedup();
             parts.push((
                 Part::Anchors,
                 format!(
                     "\n## 核心锚点（长期事实）\n{}",
-                    context
-                        .core_anchors
+                    anchors
                         .iter()
                         .map(|item| format!("- {}", item))
                         .collect::<Vec<_>>()
                         .join("\n")
                 ),
             ));
+        }
+
+        // 常驻世界书（稳定段）：条目不变时字节稳定，进公共前缀；
+        // 触发型世界书仍在易变段（见下方 Part::Lorebook）。
+        if let Some(constant) = params
+            .lorebook_constant_context
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+        {
+            parts.push((Part::LorebookConstant, format!("\n## 世界观设定\n{}", constant)));
         }
 
         // 提示词包（半易变段首）：旧实现壳层把包块拼在人设正文之后同属人设段，
@@ -762,26 +824,6 @@ impl ChatEngine {
             ));
         }
 
-        // 当前时间（半易变）：模型自带知识里没有「现在」，问时间/日期/星期几会瞎猜，
-        // 注入真实本地时间。M5 修复轮 P1-14：时间粒度降到小时（旧精确到秒——
-        // system prompt 每条消息都不同，provider 侧 prompt cache 永不命中）。
-        // 现再从人设正后移到稳定段+提示词包之后：跨小时只失效其后易变段，
-        // 系统规则/人设/昵称/锚点/提示词包前缀整段保住。小时粒度下问「几点」
-        // 答到小时，语义损失可接受。
-        {
-            use chrono::Datelike;
-            let now = chrono::Local::now();
-            let weekday = ["一", "二", "三", "四", "五", "六", "日"]
-                [now.weekday().num_days_from_monday() as usize];
-            parts.push((
-                Part::Time,
-                format!(
-                    "\n## 当前时间\n{}时 周{}（本地时间，精确到小时）；时间/日期/星期以此为准，勿猜。",
-                    now.format("%Y-%m-%d %H"),
-                    weekday
-                ),
-            ));
-        }
 
         // 人设约束（半易变）：关系阶段/人设强度随亲密度漂移；强度文本已
         // 0.05 量化（见 persona_constraint_prompt，采样温度仍用原始值），
@@ -792,14 +834,6 @@ impl ChatEngine {
                 Part::PersonaConstraint,
                 format!("\n=== 人设约束 ===\n{}", persona_prompt),
             ));
-        }
-        if let Some(hint) = params
-            .resting_hint
-            .as_deref()
-            .map(str::trim)
-            .filter(|h| !h.is_empty())
-        {
-            parts.push((Part::PersonaConstraint, format!("\n{}", hint)));
         }
 
         // 层 2：触发的世界书条目（易变：随本条/引用/近几条触发文本逐轮变化）。
@@ -822,6 +856,37 @@ impl ChatEngine {
                         .join("\n")
                 ),
             ));
+        }
+
+        // 当前时间/休息困倦移至易变尾段（原在摘要后、约束/世界书/记忆前）：
+        // 跨小时或作息到点只失效其后情绪/引用，不再陪跑世界书与记忆段。
+        // 当前时间（半易变）：模型自带知识里没有「现在」，问时间/日期/星期几会瞎猜，
+        // 注入真实本地时间。M5 修复轮 P1-14：时间粒度降到小时（旧精确到秒——
+        // system prompt 每条消息都不同，provider 侧 prompt cache 永不命中）。
+        // 现再从人设正后移到稳定段+提示词包之后：跨小时只失效其后易变段，
+        // 系统规则/人设/昵称/锚点/提示词包前缀整段保住。小时粒度下问「几点」
+        // 答到小时，语义损失可接受。
+        {
+            use chrono::Datelike;
+            let now = chrono::Local::now();
+            let weekday = ["一", "二", "三", "四", "五", "六", "日"]
+                [now.weekday().num_days_from_monday() as usize];
+            parts.push((
+                Part::Time,
+                format!(
+                    "\n## 当前时间\n{}时 周{}（本地时间，精确到小时）；时间/日期/星期以此为准，勿猜。",
+                    now.format("%Y-%m-%d %H"),
+                    weekday
+                ),
+            ));
+        }
+        if let Some(hint) = params
+            .resting_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
+            parts.push((Part::PersonaConstraint, format!("\n{}", hint)));
         }
 
         // 情绪单轮只注入一次：旧实现三重注入——人设约束里的情绪摘要
@@ -890,7 +955,7 @@ impl ChatEngine {
                 Part::PersonaConstraint => estimate.persona_constraint_tokens += tokens,
                 Part::UserName => estimate.user_name_tokens += tokens,
                 Part::Quote => estimate.quote_tokens += tokens,
-                Part::Lorebook => estimate.lorebook_tokens += tokens,
+                Part::Lorebook | Part::LorebookConstant => estimate.lorebook_tokens += tokens,
                 Part::Anchors => estimate.anchor_tokens += tokens,
                 Part::Memory => estimate.memory_tokens += tokens,
                 Part::Summary => estimate.summary_tokens += tokens,
@@ -923,12 +988,17 @@ impl ChatEngine {
             map.insert(params.friend_id.clone(), estimate);
         }
 
-        parts
-            .into_iter()
-            .map(|(_, text)| text)
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut stable: Vec<String> = Vec::new();
+        let mut volatile: Vec<String> = Vec::new();
+        for (part, text) in parts {
+            if text.is_empty() { continue; }
+            match part {
+                Part::SystemRules | Part::Persona | Part::UserName | Part::Anchors
+                | Part::PromptPack | Part::LorebookConstant => stable.push(text),
+                _ => volatile.push(text),
+            }
+        }
+        (stable.join("\n"), volatile.join("\n"))
     }
 
     /// M5 修复轮 P1-10：记忆「先记后取」会把本条消息检索回来，与消息本体同句双注入。
@@ -938,7 +1008,11 @@ impl ChatEngine {
     }
 
     fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value> {
-        let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
+        self.build_messages_split(params, system_prompt, "")
+    }
+
+    fn build_messages_split(&self, params: &SendParams, stable: &str, volatile: &str) -> Vec<Value> {
+        let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": stable })];
         for message in &params.history {
             let raw_role = message
                 .get("role")
@@ -961,7 +1035,10 @@ impl ChatEngine {
             messages.push(json!({ "role": role, "content": text }));
         }
 
-        // M5 修复轮 P1-10：引用只在 system prompt 注入一次（旧实现 system + user 前缀双注入）。
+        // 易变尾段：历史之后、本条之前，逐轮变化只失效自身。
+        if !volatile.trim().is_empty() {
+            messages.push(json!({ "role": "system", "content": volatile }));
+        }
         let user_content = sanitize_prompt_text(&params.content);
         messages.push(json!({ "role": "user", "content": user_content }));
         messages
@@ -985,6 +1062,7 @@ impl ChatEngine {
             base_url: params.base_url.clone(),
             allow_private_http: params.allow_private_http,
             sampling,
+            reasoning_effort: params.reasoning_effort.clone(),
         }
     }
 
@@ -1191,8 +1269,8 @@ impl ChatEngine {
         let persona_prompt = persona_constraint_prompt(stage, strength);
 
         // 5. system prompt 分层组装
-        let system_prompt =
-            self.build_system_prompt(&params, &persona_prompt, &emotional_state.current_mood);
+        let (stable_prompt, volatile_prompt) =
+            self.build_prompt_parts(&params, &persona_prompt, &emotional_state.current_mood);
 
         // 6. 采样：消息分类 + 差异化参数 + CFG/情感融合
         let message_type = sampling::classify(
@@ -1219,7 +1297,7 @@ impl ChatEngine {
             sampling_params = sampling::merge(sampling_params, overrides, message_type);
         }
 
-        let messages = self.build_messages(&params, &system_prompt);
+        let messages = self.build_messages_split(&params, &stable_prompt, &volatile_prompt);
         let request = self.build_request(&params, messages, sampling_params);
 
         // 7. 模型调用（SSE 流式）：每片 delta 即时推送；思考过程与正文分开透传。
@@ -1383,6 +1461,7 @@ mod tests {
             resting_hint: None,
             system_prompt_override: None,
             lorebook_context: None,
+            lorebook_constant_context: None,
             provider: Some("mock".to_string()),
             model: Some("mock-model".to_string()),
             api_key: None,
@@ -1397,6 +1476,7 @@ mod tests {
             memory_token_budget: crate::engine::memory::TOKEN_BUDGET,
             summary_token_budget: crate::engine::memory::SUMMARY_TOKEN_BUDGET,
             sampling_overrides: None,
+            reasoning_effort: None,
         }
     }
 
@@ -1626,9 +1706,10 @@ mod tests {
         };
         assert!(pos("角色人设（最高优先级") < pos("【用户昵称】"));
         assert!(pos("【用户昵称】") < pos("提示词包（自动注入"));
-        assert!(pos("提示词包（自动注入") < pos("## 当前时间"));
-        assert!(pos("## 当前时间") < pos("=== 人设约束 ==="));
-        assert!(pos("=== 人设约束 ===") < pos("休息时间"));
+        assert!(pos("提示词包（自动注入") < pos("=== 人设约束 ==="));
+        // 时间/困倦移易变尾段：跨小时/作息到点不陪跑世界书与记忆。
+        assert!(pos("=== 人设约束 ===") < pos("## 当前时间"));
+        assert!(pos("## 当前时间") < pos("休息时间"));
         assert!(pos("休息时间") < pos("## 用户当前情绪"));
         assert!(pos("## 用户当前情绪") < pos("内部提示"));
         // 昵称双段合一：规则段一段、旧「用户信息」重复段消失，昵称只出现一次。
@@ -1659,6 +1740,64 @@ mod tests {
         let prompt = engine.build_system_prompt(&params, "", "neutral");
         assert_eq!(prompt.matches("\n=== 角色人设").count(), 1, "{prompt}");
         assert!(!prompt.contains("\n=== 角色人设 ===\n听我的"), "{prompt}");
+    }
+
+
+    #[test]
+    fn cache_prefix_constant_lorebook_stable_time_tail() {
+        // 常驻世界书进稳定前缀（在当前时间之前），触发型与时间在尾段；
+        // 触发集变化不改变时间之前的公共前缀。
+        let engine = engine();
+        let mut params = base_params();
+        params.lorebook_constant_context = Some("常驻：海边小镇有灯塔。".to_string());
+        params.lorebook_context = Some("触发：灯塔传说。".to_string());
+        let prompt = engine.build_system_prompt(&params, "", "neutral");
+        let const_at = prompt.find("常驻：海边小镇").unwrap();
+        let time_at = prompt.find("## 当前时间").unwrap();
+        let trig_at = prompt.find("触发：灯塔传说").unwrap();
+        assert!(const_at < time_at, "常驻世界书应在时间段之前：{prompt}");
+        assert!(trig_at < time_at, "触发世界书应在时间段之前：{prompt}");
+        // 无触发时，时间之前的公共前缀与有触发时共享到触发段起点。
+        let mut params2 = base_params();
+        params2.lorebook_constant_context = Some("常驻：海边小镇有灯塔。".to_string());
+        let prompt2 = engine.build_system_prompt(&params2, "", "neutral");
+        let common: usize = prompt.chars().zip(prompt2.chars()).take_while(|(a, b)| a == b).count();
+        assert!(common > prompt[..trig_at].chars().count() - 20, "公共前缀应覆盖稳定段");
+        // split：常驻/触发分离，同 priority 定序与输入顺序无关。
+        let mk = |c: &str| LorebookEntryLite { constant: true, priority: 1, keywords: vec![], content: c.to_string() };
+        let (a, _) = build_lorebook_context_split(&[mk("乙设定"), mk("甲设定")], "");
+        let (b, _) = build_lorebook_context_split(&[mk("甲设定"), mk("乙设定")], "");
+        assert_eq!(a, b);
+    }
+
+
+    #[test]
+    fn epoch_history_append_only_within_block() {
+        // limit=30：total 30→30，31..59 只追加（起点固定 0），60 跳块起点 30。
+        assert_eq!(epoch_history_take(10, 30), 10);
+        assert_eq!(epoch_history_take(30, 30), 30);
+        assert_eq!(epoch_history_take(31, 30), 31);
+        assert_eq!(epoch_history_take(59, 30), 59);
+        assert_eq!(epoch_history_take(60, 30), 30);
+        assert_eq!(epoch_history_take(61, 30), 31);
+        assert_eq!(epoch_history_take(100, 30), 40);
+    }
+
+    #[test]
+    fn volatile_tail_after_history() {
+        let engine = engine();
+        let mut params = base_params();
+        params.history = vec![json!({"role":"user","content":"上一句"})];
+        params.lorebook_constant_context = Some("常驻设定".to_string());
+        params.lorebook_context = Some("触发设定".to_string());
+        let (stable, volatile) = engine.build_prompt_parts(&params, "", "neutral");
+        assert!(stable.contains("常驻设定") && !stable.contains("触发设定"));
+        assert!(volatile.contains("触发设定") && volatile.contains("当前时间"));
+        let msgs = engine.build_messages_split(&params, &stable, &volatile);
+        // [stable system, history, volatile system, user]
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[1]["content"], "上一句");
+        assert!(msgs[2]["content"].as_str().unwrap().contains("触发设定"));
     }
 
     #[test]
@@ -1774,6 +1913,7 @@ mod tests {
                 frequency_penalty: 0.0,
                 presence_penalty: 0.0,
             },
+            reasoning_effort: None,
         };
         let result = router::chat_stream(&request, tx).await;
         assert!(result.is_err());

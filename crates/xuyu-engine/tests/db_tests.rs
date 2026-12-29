@@ -539,6 +539,7 @@ fn model_binding_json_roundtrip_and_legacy_provider_id() {
         provider_id: "prov-1".into(),
         model: Some("qwen3-32b".into()),
         context_window: Some(131072),
+        thinking_effort: Some("low".into()),
     };
     let json = b.to_json();
     assert_eq!(parse_model_binding(Some(&json)).unwrap(), b);
@@ -681,7 +682,7 @@ fn model_binding_parses_camel_snake_and_bare() {
     assert!(parse_model_binding(Some("")).is_none());
 
     // to_json 规范化输出 camelCase
-    let out = ModelBinding { provider_id: "p".into(), model: None, context_window: None }.to_json();
+    let out = ModelBinding { provider_id: "p".into(), model: None, context_window: None, thinking_effort: None }.to_json();
     assert!(out.contains("providerId"), "to_json 应输出 camelCase: {out}");
 }
 
