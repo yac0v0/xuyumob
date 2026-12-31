@@ -4316,6 +4316,35 @@ mod kdf_tests {
             dk.iter().map(|b| format!("{b:02x}")).collect::<String>(),
             "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
         );
+        // RFC 7914 §11 其余向量（dkLen 截取前 32 字节）：2 轮。
+        let dk = derive_key_pbkdf2("password", b"salt", 2);
+        assert_eq!(
+            dk.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+        );
+        // RFC 7914 §11 长口令/长盐向量：4096 轮。
+        let dk = derive_key_pbkdf2(
+            "passwordPASSWORDpassword",
+            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            4096,
+        );
+        assert_eq!(
+            dk.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1"
+        );
+        // 口令 >64 字节走 HMAC 密钥先哈希分支（RFC 2104）；期望值与
+        // Python hashlib.pbkdf2_hmac（OpenSSL）独立复算一致。
+        let dk = derive_key_pbkdf2(&"P".repeat(100), b"salt", 100);
+        assert_eq!(
+            dk.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "177ea09bd739daf191f5fa2f3ebdc4ccf4c1a5771dc1b18d8bd367e0987be9bf"
+        );
+        // 空口令边界（同上独立复算）。
+        let dk = derive_key_pbkdf2("", b"salt", 1);
+        assert_eq!(
+            dk.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "f135c27993baf98773c5cdb40a5706ce6a345cde61b000a67858650cd6a324d7"
+        );
     }
 
     /// 压测 B8 zip64：阈值调小模拟 >4GB 条目——写出 ZIP64 EOCD/extra/
