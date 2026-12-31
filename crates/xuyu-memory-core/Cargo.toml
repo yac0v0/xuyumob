@@ -1,0 +1,16 @@
+[package]
+name = "xuyu-memory-core"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+authors.workspace = true
+description = "絮语内嵌文本记忆核（NMAFC）：本地优先、写入零 Token、预算装配、主体隔离。与絮记仓库完全独立，各自一份。"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+
+[dev-dependencies]
+tempfile = "3"

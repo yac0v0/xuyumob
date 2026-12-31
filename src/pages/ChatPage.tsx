@@ -163,6 +163,30 @@ export function computeCumulativeUsage(args: {
   return { used, cumulativeInput, cumulativeOutput, turns, state };
 }
 
+/**
+ * 上下文占用口径（用户纠正定版）：左数不是花掉的总量，是记忆系统当前
+ * 组装进上下文的量 = 人设+世界书+记忆/摘要+历史（后端 context_usage
+ * totalTokens，按最近一轮真实组装/静态估算）+ 正在输入的估算；生成中
+ * 以本轮真实输入为底叠加已输出。它随对话累积增长，压缩/裁剪后会降，
+ * 用来判断要不要压缩。全部轮次 usage 相加只是累计消耗（账单总量），
+ * 只进明细，不占上下文、不判压缩。
+ */
+export function computeContextOccupancy(args: {
+  ctxTotal: number | null;
+  liveUsage: LiveUsage | null;
+  typingTokens: number;
+}): number | null {
+  const { ctxTotal, liveUsage, typingTokens } = args;
+  if (liveUsage) return Math.max(ctxTotal ?? 0, liveUsage.input) + liveUsage.output;
+  if (ctxTotal == null) return null;
+  return ctxTotal + Math.max(0, typingTokens);
+}
+
+/** 输入估算（仅占用条打字时叠加，明示估算）：中文约 0.75 token/字。 */
+export function estimateTypingTokens(text: string): number {
+  return Math.ceil(text.trim().length * 0.75);
+}
+
 /** 定版日分隔（Demo .daysep「昨天 22:14」「今天 21:30」）：按自然日分隔，
  *  标签为该日首条消息的日期称呼 + 时刻；同日不再插分隔。 */
 export function dayDividerLabel(ms: number, now: Date = new Date()): string {
@@ -405,8 +429,6 @@ interface MessageBubbleProps {
   onPat: () => void;
   onQuoteClick: (bubble: Bubble) => void;
   onTombstoneClick: () => void;
-  onUsageClick: (row: ChatMessageRow) => void;
-  showUsage: boolean;
   /** 回调闭包依赖（busy）：变化时强制刷新，避免 memo 吞掉新闭包 */
   memoKey: string;
 }
@@ -428,8 +450,6 @@ const MessageBubble = memo(function MessageBubble({
   onPat,
   onQuoteClick,
   onTombstoneClick,
-  onUsageClick,
-  showUsage,
 }: MessageBubbleProps): ReactElement {
   const { row } = bubble;
   const mine = row.role === "user";
@@ -712,14 +732,7 @@ const MessageBubble = memo(function MessageBubble({
               ) : null}
             </>
           ) : null}
-          {/* 1.0.13：meta 只显示本条（本轮回复组）真实消耗，缓存命中降级详情抽屉；
-              无 usage 只显示时间，不估算；用量开关真控制本行（默认开） */}
-          {!mine && isGroupLast && showUsage && row.status === "done" && row.usageTotal != null ? (
-            <button type="button" className="msg-usage pressable" data-testid={`msg-usage-${row.id}`}
-              aria-label={`本条消耗 ${formatTokens(row.usageTotal)} Token，查看用量明细`} onClick={() => onUsageClick(row)}>
-              本条消耗 <span className="num-roll">{formatTokens(row.usageTotal)}</span> Token{row.usageInput != null && row.usageOutput != null ? <>（输入 <span className="num-roll">{formatTokens(row.usageInput)}</span> · 输出 <span className="num-roll">{formatTokens(row.usageOutput)}</span>）</> : null} ›
-            </button>
-          ) : null}
+          {/* 用户定版：发送后不显示本条消耗行/弹窗，消耗只进占用明细累计 */}
         </div>
         {/* UI 重做轮 M6U-B：长按菜单的点按/键盘替代入口（触控 ≥44dp） */}
         <button
@@ -744,7 +757,6 @@ const MessageBubble = memo(function MessageBubble({
   a.isGroupLast === b.isGroupLast &&
   a.isGroupFirst === b.isGroupFirst &&
   a.timeShown === b.timeShown &&
-  a.showUsage === b.showUsage &&
   a.memoKey === b.memoKey &&
   (a.quoteView === b.quoteView ||
     (a.quoteView != null &&
@@ -761,16 +773,6 @@ const MessageBubble = memo(function MessageBubble({
 // ---------------------------------------------------------------------------
 
 /** 失败原因的用户文案（审计⑪：不留「错误」二字裸报错）。 */
-/** M5 修复轮 P1-14：从消息 meta 解析真实缓存命中量（服务商未返回 → null，不估算）。 */
-function cachedOf(metaJson: string | null): number | null {
-  if (!metaJson) return null;
-  try {
-    const v = (JSON.parse(metaJson) as { cachedTokens?: unknown }).cachedTokens;
-    return typeof v === "number" ? v : null;
-  } catch {
-    return null;
-  }
-}
 
 
 function describeError(metaJson: string | null): string {
@@ -897,7 +899,6 @@ export function ChatPage({
   const tempChipTextsRef = useRef<Map<string, string>>(new Map());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false); // 上下文占用明细
-  const [turnUsageFor, setTurnUsageFor] = useState<ChatMessageRow | null>(null); // 本轮用量
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [packsOpen, setPacksOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1028,7 +1029,7 @@ export function ChatPage({
     setEmojiTab("default");
     setPanel("none");
     setMenuFor(null); setSettingsOpen(false); setTempChips(new Set()); tempChipTextsRef.current.clear();
-    setUsageOpen(false); setTurnUsageFor(null); setMemoryOpen(false);
+    setUsageOpen(false); setMemoryOpen(false);
     setCtxUsage(null); setCtxLoadError(false); // 上下文占用每角色独立，切人不串上一位
     setPacksOpen(false); setSearchOpen(false); setClearConfirm(false);
     if (voiceRef.current) { try { voiceRef.current.abort(); } catch { /* 已停 */ } voiceRef.current = null; }
@@ -1117,16 +1118,17 @@ export function ChatPage({
     });
   };
 
-  // 上下文分层用量（人设/记忆/历史）：点开占用明细即取，只查当前朋友（每角色独立）。
+  // 上下文占用（记忆系统当前组装量）：进页即取供占用条左数，轮次变化/
+  // 点开明细时刷新；只查当前朋友（每角色独立）。
+  const sessionTurns = init?.usage?.session?.turns ?? 0;
   useEffect(() => {
-    if (!usageOpen) return;
     let alive = true;
     setCtxLoadError(false);
     void m9Api.contextUsage(friendId)
       .then((v) => { if (alive) setCtxUsage(v); })
       .catch(() => { if (alive) { setCtxUsage(null); setCtxLoadError(true); } });
     return () => { alive = false; };
-  }, [usageOpen, friendId]);
+  }, [usageOpen, friendId, sessionTurns]);
 
   // M9④：记忆三层——打开记忆抽屉时取条数/条目/本轮注入量。
   const reloadMemory = useCallback(() => {
@@ -1888,9 +1890,10 @@ export function ChatPage({
     setCompressing(true);
     try {
       const r = await chatApi.compress(friendId);
-      showToast(`记忆摘要已整理（合并 ${r.merged}、清理 ${r.pruned}）；累计占用是历史用量，不会变小`);
+      showToast(`记忆摘要已整理（合并 ${r.merged}、清理 ${r.pruned}）；每轮注入减少，上下文占用随之下降`);
       const view = await chatApi.init(friendId);
       setInit(view);
+      setCtxUsage(await m9Api.contextUsage(friendId).catch(() => null));
     } catch (e) {
       showToast(String(e));
     } finally {
@@ -2140,11 +2143,11 @@ export function ChatPage({
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery, runSearch]);
 
-  // ---- 上下文条口径（累计定版）：左数 = 全部历史轮次真实 usage 累计相加
-  // （每轮输入+输出，含人设/世界书/记忆/历史的重复发送量），用来判断要不要
-  // 压缩；右数 = 总极限，百分比不封顶，70% 黄 90% 红。后端 session 全量
-  // SQL 累计 + 已加载气泡兜底取大者，流式 usage 叠加、落库清防双计。
-  // 窗口：已保存 > 内置标注表 > 未知。点条开明细（累计输入/输出/轮数+分项卡）。
+  // ---- 上下文条口径（纠正定版）：左数 = 记忆系统当前上下文占用
+  // （人设+世界书+记忆/摘要+历史组装量+输入/输出），随对话累积、压缩后
+  // 会降，用来判断要不要压缩；右数 = 总极限，70% 黄 90% 红，超限自动
+  // 裁最旧历史。全部轮次 usage 相加是累计消耗（花掉总量），显顶栏模型名下+明细。
+  // 窗口：已保存 > 内置标注表 > 未知。
   const contextEstimate = useMemo(() => {
     const cumulative = computeCumulativeUsage({
       rows: bubbles.map((b) => b.row),
@@ -2153,12 +2156,20 @@ export function ChatPage({
       liveUsage,
     });
     const resolved = resolveModelWindow({ model: init?.model, stored: init?.contextWindow });
+    const typingTokens = estimateTypingTokens(input);
     return {
       ...cumulative,
+      used: computeContextOccupancy({
+        ctxTotal: ctxUsage ? ctxUsage.totalTokens : null,
+        liveUsage,
+        typingTokens,
+      }),
+      spentTotal: cumulative.used,
+      typingTokens,
       window: resolved.window,
       windowSource: resolved.source,
     };
-  }, [bubbles, init, friendId, liveUsage]);
+  }, [bubbles, init, friendId, liveUsage, ctxUsage, input]);
 
   // 长文单气泡（1.0.18，实机拆泡后收紧）：后端新回复长文不再分条落库；
   // 存量已分条的长文组前端合并为一个气泡展示（正文按原分片拼接还原，
@@ -2376,6 +2387,11 @@ export function ChatPage({
             <span className="chat-topbar__model" data-testid="chat-model-name"><span className="chat-topbar__model-name">{init.model}</span></span>
           )
         )}
+        {contextEstimate.spentTotal != null && (
+          <span className="chat-topbar__spent" data-testid="chat-topbar-spent">
+            累计消耗 {formatTokens(contextEstimate.spentTotal)} Token · 共 {contextEstimate.turns} 轮
+          </span>
+        )}
         </div>
         <button
           type="button"
@@ -2471,8 +2487,6 @@ export function ChatPage({
                 myAvatar={myAvatar}
                 memoKey={`${busy}|${patSuffix}|${selfPatSuffix}`}
                 friendName={friendDisplay}
-                showUsage={init.showTokenUsage}
-                onUsageClick={(row) => { setPanel("none"); setTurnUsageFor(row); }}
                 onTombstoneClick={() => showToast("原消息已删除")}
                 showThinking={showThinkingOn}
                 groupThinking={merged ? b.thinking : groupFirst ? groupThinking : null}
@@ -2625,9 +2639,9 @@ export function ChatPage({
       ) : null}
 
       {/* 未绑模型：定版无常驻条，输入可打字，点发送才弹绑定引导（guardBound） */}
-      {/* 上下文紧凑状态行（常驻输入框上方，每角色独立）：左=累计占用
-          （全部轮次输入+输出相加，流式 usage 实时叠加），右=总极限，
-          百分比不封顶；点开明细；70% 黄 90% 红 */}
+      {/* 上下文紧凑状态行（常驻输入框上方，每角色独立）：左=记忆系统
+          当前上下文占用（组装量+输入/输出），右=总极限；点开明细；
+          70% 黄 90% 红，超限自动裁最旧历史 */}
       <button
         type="button"
         className="chat-ctxbar pressable"
@@ -2665,21 +2679,15 @@ export function ChatPage({
             }}
           />
         </span>
-        {/* 左=累计占用+百分比（不封顶），右=总极限（窗口取整） */}
+        {/* 左=上下文占用+百分比，右=总极限（窗口取整） */}
         <span className="chat-ctxbar__cap">
           <span className="chat-ctxbar__text" data-testid="chat-ctxbar-current">
-            累计占用{" "}
+            上下文占用{" "}
             {contextEstimate.used == null
-              ? contextEstimate.state === "never"
-                ? "发送后显示"
-                : contextEstimate.state === "stopped"
-                  ? "已停止，未返回用量"
-                  : contextEstimate.state === "failed"
-                    ? "生成失败，未返回用量"
-                    : "服务商未返回用量"
+              ? ctxLoadError ? "读取失败" : "计算中…"
               : <><span className="num-roll chat-ctxbar__used">{formatTokens(contextEstimate.used)}</span>{contextEstimate.window ? <> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.round((contextEstimate.used / contextEstimate.window) * 100)}</span>%</> : " Token"}</>}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
-              ? " · 建议整理记忆"
+              ? " · 建议压缩"
               : ""}
           </span>
           <span
@@ -3199,32 +3207,25 @@ export function ChatPage({
         }} />
       {usageOpen ? (
         <Sheet onClose={() => setUsageOpen(false)} title={<>上下文占用明细</>}>
-            {/* 累计明细：总数/累计输入/输出/轮数认 API usage 全量累计；
-                人设/世界书/记忆/历史为后端构成估算（已含在每轮输入内，
-                不与累计重复相加）。每角色独立，只查当前朋友。 */}
+            {/* 明细：上方=记忆系统当前上下文占用（组装量）；累计消耗=
+                全部轮次花掉总量（账单，不占上下文）。每角色独立。 */}
             <ul className="usage-list" data-testid="usage-detail">
               <li data-testid="usage-total-row">
-                累计占用（全部轮次输入+输出相加，真实用量）：
+                上下文占用（记忆系统当前组装：人设+世界书+记忆/摘要+历史{contextEstimate.typingTokens > 0 ? "+正在输入估算" : ""}）：
                 {contextEstimate.used != null
                   ? <><span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token</>
-                  : contextEstimate.state === "never"
-                    ? "发送后显示"
-                    : contextEstimate.state === "stopped"
-                      ? "已停止，未返回用量"
-                      : contextEstimate.state === "failed"
-                        ? "生成失败，未返回用量"
-                        : "服务商未返回用量"}
+                  : ctxLoadError ? "读取失败" : "计算中…"}
                 {contextEstimate.window
                   ? <> · 总极限 <span className="num-roll">{formatContextWindow(contextEstimate.window)}</span>（{windowSourceLabel(contextEstimate.windowSource)}）{contextEstimate.used != null ? <> · 占 <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.round((contextEstimate.used / contextEstimate.window) * 100)}</span>%</> : null}</>
                   : " · 窗口未知（服务商未标注、内置标注表未收录）"}
               </li>
-              {contextEstimate.used != null ? (
+              {contextEstimate.spentTotal != null ? (
                 <li data-testid="usage-cumulative-row">
-                  累计输入 {formatTokens(contextEstimate.cumulativeInput)} · 累计输出 {formatTokens(contextEstimate.cumulativeOutput)} · 共 {contextEstimate.turns} 轮
+                  累计消耗（全部轮次花掉总量，不占上下文）：{formatTokens(contextEstimate.spentTotal)} Token · 输入 {formatTokens(contextEstimate.cumulativeInput)} · 输出 {formatTokens(contextEstimate.cumulativeOutput)} · 共 {contextEstimate.turns} 轮
                 </li>
               ) : null}
             </ul>
-            {ctxLoadError ? <p className="form-error" role="alert">分项用量读取失败，关掉重开再试；上方累计仍为真实值。</p> : null}
+            {ctxLoadError ? <p className="form-error" role="alert">分项用量读取失败，关掉重开再试。</p> : null}
             <div className="usage-breakdown" data-testid="usage-layers">
               <div className="usage-card" data-testid="usage-card-persona">
                 <span className="usage-card__label">人设</span>
@@ -3247,30 +3248,29 @@ export function ChatPage({
                 <span className="usage-card__sub">估算 · 含摘要，与发送同窗口</span>
               </div>
               <div className="usage-card" data-testid="usage-card-input">
-                <span className="usage-card__label">累计输入</span>
-                <span className="usage-card__value">{contextEstimate.used != null
+                <span className="usage-card__label">累计消耗输入</span>
+                <span className="usage-card__value">{contextEstimate.spentTotal != null
                   ? `${formatTokens(contextEstimate.cumulativeInput)} Token`
                   : "未返回"}</span>
-                <span className="usage-card__sub">全部轮次 API 输入相加</span>
+                <span className="usage-card__sub">全部轮次花掉的输入总量</span>
               </div>
               <div className="usage-card" data-testid="usage-card-output">
-                <span className="usage-card__label">累计输出</span>
-                <span className="usage-card__value">{contextEstimate.used != null
+                <span className="usage-card__label">累计消耗输出</span>
+                <span className="usage-card__value">{contextEstimate.spentTotal != null
                   ? `${formatTokens(contextEstimate.cumulativeOutput)} Token`
                   : "未返回"}</span>
-                <span className="usage-card__sub">全部轮次 API 输出（含思考）相加</span>
+                <span className="usage-card__sub">全部轮次花掉的输出总量（含思考）</span>
               </div>
             </div>
             <p className="sheet__hint">
-              左数是全部历史轮次累计相加（每轮输入+输出，含人设等每轮重复发送量），
-              是已经花掉的历史用量，压不掉、不会变小；右数是总极限，累计超过它正常
-              （多轮相加），到 70% 变黄、90% 变红。每轮真正发送的量另有上限：
-              历史只带最近轮次（默认 15 轮）且封顶 8,000 Token，记忆注入默认 600、
-              摘要默认 200；人设常驻不在整理范围，要降只能拆世界书或关常驻。
-              下方按钮只合并重复摘要、清理过期记忆，减少每轮注入，不删聊天记录。
-              人设+世界书+记忆+历史构成估算合计 {ctxUsage ? `${formatTokens(ctxUsage.totalTokens)} Token` : "—"}
-              {ctxUsage?.fromLastRound ? "（按最近一轮真实组装）" : ""}，已含在每轮输入内，不与累计重复相加；
-              总数只来自接口真实用量，不做本地估算。
+              左数是记忆系统当前占用的上下文（人设+世界书+记忆/摘要+历史组装量，
+              含正在输入与本轮输出），随对话累积增长；右数是总极限，到 70% 变黄、
+              90% 变红建议压缩。超过总极限也不会爆：发送时自动裁最旧历史（默认只带
+              最近 15 轮、封顶 8,000 Token），记忆注入默认封顶 600、摘要 200，
+              自动压缩每满 100 条把旧对话压成摘要。真正压不下去的是人设/世界书常驻，
+              那块超限要拆世界书或关常驻。累计消耗是全部轮次花掉的总量，只是账单，
+              不占上下文、不用来判断压缩。组装量为估算{ctxUsage?.fromLastRound ? "（按最近一轮真实组装）" : ""}，
+              本条消耗认接口真实用量。
             </p>
             <div className="leave-actions">
               {!contextEstimate.window ? (
@@ -3281,27 +3281,13 @@ export function ChatPage({
               ) : null}
               <button type="button" className="ghost-button pressable" disabled={compressing}
                 data-testid="chat-ctx-compress" onClick={() => void compressNow()}>
-                {compressing ? "整理中…" : "整理记忆摘要"}<small className="menu-item__hint">合并重复摘要、清理过期记忆；不删聊天，累计占用不会变小</small>
+                {compressing ? "整理中…" : "整理记忆摘要"}<small className="menu-item__hint">合并重复摘要、清理过期记忆，减少每轮注入占用；不删聊天</small>
               </button>
               <button type="button" className="ghost-button pressable" onClick={() => setUsageOpen(false)}>关闭</button>
             </div>
         </Sheet>
       ) : null}
 
-      {turnUsageFor ? (
-        <Sheet onClose={() => setTurnUsageFor(null)} title={<>本条用量</>}>
-            <ul className="usage-list" data-testid="turn-usage-detail">
-              <li>输入 Token：{turnUsageFor.usageInput != null ? <span className="num-roll">{formatTokens(turnUsageFor.usageInput)}</span> : "服务商未返回"}</li>
-              <li>输出 Token（含思考）：{turnUsageFor.usageOutput != null ? <span className="num-roll">{formatTokens(turnUsageFor.usageOutput)}</span> : "服务商未返回"}</li>
-              <li>合计：{turnUsageFor.usageTotal != null ? <span className="num-roll">{formatTokens(turnUsageFor.usageTotal)}</span> : "服务商未返回"}</li>
-              {cachedOf(turnUsageFor.meta) != null ? <li>缓存命中：<span className="num-roll">{formatTokens(cachedOf(turnUsageFor.meta))}</span></li> : null}
-              <li>来源：{turnUsageFor.usageSource ? `接口 usage 返回（${turnUsageFor.usageSource}）` : "服务商未返回用量"}</li>
-              {turnUsageFor.model ? <li>模型：{turnUsageFor.model}</li> : null}
-            </ul>
-            <p className="sheet__hint">计数只来自接口真实用量，不做本地估算。</p>
-            <button type="button" className="ghost-button pressable" onClick={() => setTurnUsageFor(null)}>关闭</button>
-        </Sheet>
-      ) : null}
 
       {memoryOpen ? (
         <Sheet onClose={() => setMemoryOpen(false)} title={<>记忆</>} tall>

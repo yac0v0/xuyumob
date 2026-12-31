@@ -21,6 +21,8 @@ vi.mock("./lib/api", () => {
     MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT: 200,
     MEMORY_SUMMARY_TOKEN_BUDGET_MIN: 0,
     MEMORY_SUMMARY_TOKEN_BUDGET_MAX: 1000,
+  SUMMARY_MAX_COUNT_MIN: 1,
+  SUMMARY_MAX_COUNT_MAX: 200,
     MEMORY_SUMMARY_TOKEN_BUDGET: 200,
     RECENT_ROUNDS_DEFAULT: 15,
     RECENT_ROUNDS_MIN: 5,
@@ -34,7 +36,11 @@ vi.mock("./lib/api", () => {
       const n = raw == null ? NaN : Number(raw);
       return Number.isFinite(n) ? Math.min(1000, Math.max(0, n)) : 200;
     },
-    parseRecentRounds: (raw: string | null | undefined) => {
+    parseSummaryMaxCount: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(200, Math.max(1, n)) : 50;
+  },
+  parseRecentRounds: (raw: string | null | undefined) => {
       const n = raw == null ? NaN : Number(raw);
       return Number.isFinite(n) ? Math.min(100, Math.max(5, n)) : 15;
     },
@@ -70,6 +76,7 @@ vi.mock("./lib/api", () => {
       showThinking: "chat.show_thinking",
       memoryTokenBudget: "memory.token_budget",
       summaryTokenBudget: "memory.summary_token_budget",
+      summaryMaxCount: "memory.summary_max_count",
       recentRounds: "chat.recent_rounds",
     },
     // M4 审计①/②/④：新 API mock（theme/设置页/聊天页依赖）

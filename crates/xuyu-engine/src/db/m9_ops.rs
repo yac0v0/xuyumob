@@ -1134,6 +1134,71 @@ pub struct RegenerateSummaryResult {
 }
 
 /// 本地抽取重生成该朋友摘要：取最近 400 条未删消息（user/assistant），
+/// 标题命中路由回取原文：本条问题与某条摘要共享关键词（CJK 二元组/英文词，
+/// 至少 2 个命中）时，按共享词回查该朋友历史消息原文（排除最近 30 条已在
+/// 历史窗口内的），拼成原文块供引擎注入——摘要只有梗概，问具体细节靠原文。
+/// 上限 6 条/约 1200 字，零 Token 本地查询，friend 隔离。
+pub fn recall_originals_for_query(conn: &Connection, friend_id: &str, query: &str) -> Option<String> {
+    fn keywords(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        for w in chars.windows(2) {
+            if w.iter().all(|c| (*c as u32) >= 0x2e80) {
+                let k: String = w.iter().collect();
+                if !out.contains(&k) { out.push(k); }
+            }
+        }
+        for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if word.len() >= 3 {
+                let k = word.to_lowercase();
+                if !out.contains(&k) { out.push(k); }
+            }
+        }
+        out
+    }
+    let qk = keywords(query);
+    if qk.len() < 2 { return None; }
+    let mut stmt = conn.prepare(
+        "SELECT content FROM summaries WHERE friend_id=?1 AND deleted_at IS NULL",
+    ).ok()?;
+    let summaries: Vec<String> = stmt.query_map(params![friend_id], |r| r.get(0)).ok()?
+        .filter_map(|r| r.ok()).collect();
+    // 路由：共享词最多的摘要胜出，至少 2 词命中才回取（防日常寒暄误触发）。
+    let mut best: Vec<String> = Vec::new();
+    for sum in &summaries {
+        let hit: Vec<String> = qk.iter().filter(|k| sum.contains(k.as_str())).cloned().collect();
+        if hit.len() > best.len() { best = hit; }
+    }
+    if best.len() < 2 { return None; }
+    best.truncate(4);
+    let mut lines: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    for kw in &best {
+        let like = format!("%{}%", kw.replace('%', "").replace('_', ""));
+        let mut stmt = conn.prepare(
+            "SELECT role, content FROM messages WHERE friend_id=?1 AND deleted_at IS NULL \
+             AND content LIKE ?2 AND id NOT IN \
+             (SELECT id FROM messages WHERE friend_id=?1 AND deleted_at IS NULL \
+              ORDER BY created_at DESC LIMIT 30) \
+             ORDER BY created_at ASC LIMIT 6",
+        ).ok()?;
+        let rows: Vec<(String, String)> = stmt.query_map(params![friend_id, like], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }).ok()?.filter_map(|r| r.ok()).collect();
+        for (role, content) in rows {
+            let text: String = content.chars().take(300).collect();
+            let line = format!("- {}：{}", if role == "assistant" { "对方" } else { "用户" }, text.trim());
+            if lines.contains(&line) { continue; }
+            total += line.chars().count();
+            if total > 1200 { break; }
+            lines.push(line);
+            if lines.len() >= 6 { break; }
+        }
+        if lines.len() >= 6 || total > 1200 { break; }
+    }
+    if lines.is_empty() { None } else { Some(lines.join("\n")) }
+}
+
 /// 按 50 条一段用引擎 local_summary 抽取，整批替换旧摘要（软删旧行）。
 /// 零 Token、不联网；无可抽取内容时不清空旧摘要。
 pub fn regenerate_summary(conn: &Connection, friend_id: &str) -> Result<RegenerateSummaryResult> {
@@ -1384,6 +1449,28 @@ mod tests {
             params![id, name, group, now],
         )
         .unwrap();
+    }
+
+
+    #[test]
+    fn recall_originals_routes_by_summary_keywords() {
+        let (_d, conn) = test_db();
+        seed_friend(&conn, "f1", "朋友一", None);
+        seed_friend(&conn, "f2", "朋友二", None);
+        let now = now_ms();
+        conn.execute("INSERT INTO conversations (id, friend_id, created_at, updated_at) VALUES ('c1','f1',?1,?1)", params![now]).unwrap();
+        conn.execute("INSERT INTO summaries (id, friend_id, conversation_id, content, created_at, updated_at) VALUES ('s1','f1','c1','用户买了麒麟玉佩',?1,?1)", params![now]).unwrap();
+        // 旧原文（细节在原文里，摘要没有价格）+ 35 条日常把原文挤出最近 30 条
+        conn.execute("INSERT INTO messages (id, friend_id, conversation_id, role, content, created_at, updated_at) VALUES ('m0','f1','c1','user','那块麒麟玉佩花了三百二十块',?1,?1)", params![now]).unwrap();
+        for i in 0..35 {
+            conn.execute("INSERT INTO messages (id, friend_id, conversation_id, role, content, created_at, updated_at) VALUES (?1,'f1','c1','user','今天天气不错',?2,?2)",
+                params![format!("d{i}"), now + 1000 + i]).unwrap();
+        }
+        let hit = recall_originals_for_query(&conn, "f1", "那块麒麟玉佩多少钱来着").expect("命中应回取原文");
+        assert!(hit.contains("三百二十块"), "{hit}");
+        // 不相关问题不回取；错朋友隔离
+        assert!(recall_originals_for_query(&conn, "f1", "明天吃什么好呢").is_none());
+        assert!(recall_originals_for_query(&conn, "f2", "那块麒麟玉佩多少钱").is_none());
     }
 
     #[test]

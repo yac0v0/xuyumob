@@ -958,6 +958,12 @@ fn prepare(
             .flatten()
             .as_deref(),
     );
+    let summary_max_count = xuyu_engine::engine::chat_engine::parse_summary_max_count(
+        get_setting(conn, "memory.summary_max_count")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
     let summary_mode = get_setting(conn, "chat.summary_mode")
         .ok()
         .flatten()
@@ -1014,6 +1020,10 @@ fn prepare(
     // 缓存前缀：包块不再拼进人设正文，单独走 prompt_pack_block 由引擎排在
     // 稳定段（系统规则/人设/昵称/锚点）之后——包开关/排序/改内容只失效
     // 其后易变段，不冲掉人设前缀，也不与人设同段混读。
+    // 标题命中路由回取原文：问题命中摘要关键词时回查历史原文注入（细节靠原文）。
+    let recalled_originals = if memory_inject {
+        xuyu_engine::db::m9_ops::recall_originals_for_query(conn, friend_id, content)
+    } else { None };
     let params = SendParams {
         content: content.to_string(),
         friend_id: friend_id.to_string(),
@@ -1074,6 +1084,7 @@ fn prepare(
         memory_inject,
         memory_token_budget,
         summary_token_budget,
+        summary_max_count,
         // M9⑪：六条采样参数按朋友保存后真生效（旧实现恒 None，保存即摆设）。
         sampling_overrides: persona.sampling.as_ref().map(|s| {
             let f = |k: &str| s.get(k).and_then(Value::as_f64);
@@ -1085,6 +1096,7 @@ fn prepare(
             }
         }),
         reasoning_effort: binding.thinking_effort.clone(),
+        recalled_originals,
     };
 
     Ok(Prepared {
@@ -2491,8 +2503,10 @@ mod tests {
                     memory_inject: true,
                     memory_token_budget: 600,
                     summary_token_budget: 200,
+                    summary_max_count: 50,
                     sampling_overrides: None,
                     reasoning_effort: None,
+                    recalled_originals: None,
                 }
             };
             let base_of = |pid: &str| -> String {

@@ -19,11 +19,14 @@ import {
   MEMORY_TOKEN_BUDGET_MIN,
   RECENT_ROUNDS_MAX,
   RECENT_ROUNDS_MIN,
+  SUMMARY_MAX_COUNT_MAX,
+  SUMMARY_MAX_COUNT_MIN,
   SETTING_KEYS,
   api,
   appApi,
   parseMemoryTokenBudget,
   parseRecentRounds,
+  parseSummaryMaxCount,
   parseSummaryTokenBudget,
   pluginApi,
   type LockTiming,
@@ -293,13 +296,13 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 type="range"
                 min={MEMORY_TOKEN_BUDGET_MIN}
                 max={MEMORY_TOKEN_BUDGET_MAX}
-                step={100}
+                step={10}
                 value={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])}
                 data-testid="p14-memory-token-budget"
                 aria-label={t("chat.memoryTokenBudget")}
                 onChange={(e) => void set(SETTING_KEYS.memoryTokenBudget, e.target.value)}
               />
-              <span className="form-label">{parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} Token</span>
+              <span className="form-label"><input type="number" inputMode="numeric" min={MEMORY_TOKEN_BUDGET_MIN} max={MEMORY_TOKEN_BUDGET_MAX} step={10} key={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} defaultValue={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} data-testid="p14-memory-token-budget-num" aria-label={t("chat.memoryTokenBudget")} onBlur={(e)=>void set(SETTING_KEYS.memoryTokenBudget, String(parseMemoryTokenBudget(e.target.value)))} /> Token</span>
             </label>
             <label className="form-field">
               <span className="form-label">{t("chat.summaryTokenBudget")}<small>{t("chat.summaryTokenBudgetHint")}</small></span>
@@ -307,13 +310,27 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 type="range"
                 min={MEMORY_SUMMARY_TOKEN_BUDGET_MIN}
                 max={MEMORY_SUMMARY_TOKEN_BUDGET_MAX}
-                step={50}
+                step={10}
                 value={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])}
                 data-testid="p14-summary-token-budget"
                 aria-label={t("chat.summaryTokenBudget")}
                 onChange={(e) => void set(SETTING_KEYS.summaryTokenBudget, e.target.value)}
               />
-              <span className="form-label">{parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])} Token</span>
+              <span className="form-label"><input type="number" inputMode="numeric" min={MEMORY_SUMMARY_TOKEN_BUDGET_MIN} max={MEMORY_SUMMARY_TOKEN_BUDGET_MAX} step={10} key={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])} defaultValue={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])} data-testid="p14-summary-token-budget-num" aria-label={t("chat.summaryTokenBudget")} onBlur={(e)=>void set(SETTING_KEYS.summaryTokenBudget, String(parseSummaryTokenBudget(e.target.value)))} /> Token</span>
+            </label>
+            <label className="form-field">
+              <span className="form-label">{t("chat.summaryMaxCount")}<small>{t("chat.summaryMaxCountHint")}</small></span>
+              <input
+                type="range"
+                min={SUMMARY_MAX_COUNT_MIN}
+                max={SUMMARY_MAX_COUNT_MAX}
+                step={1}
+                value={parseSummaryMaxCount(values[SETTING_KEYS.summaryMaxCount])}
+                data-testid="p14-summary-max-count"
+                aria-label={t("chat.summaryMaxCount")}
+                onChange={(e) => void set(SETTING_KEYS.summaryMaxCount, e.target.value)}
+              />
+              <span className="form-label"><input type="number" inputMode="numeric" min={SUMMARY_MAX_COUNT_MIN} max={SUMMARY_MAX_COUNT_MAX} step={1} key={parseSummaryMaxCount(values[SETTING_KEYS.summaryMaxCount])} defaultValue={parseSummaryMaxCount(values[SETTING_KEYS.summaryMaxCount])} data-testid="p14-summary-max-count-num" aria-label={t("chat.summaryMaxCount")} onBlur={(e)=>void set(SETTING_KEYS.summaryMaxCount, String(parseSummaryMaxCount(e.target.value)))} /> 条</span>
             </label>
             <label className="form-field">
               <span className="form-label">{t("chat.recentRounds")}<small>{t("chat.recentRoundsHint")}</small></span>

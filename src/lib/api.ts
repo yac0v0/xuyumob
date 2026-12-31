@@ -423,6 +423,11 @@ export const MEMORY_SUMMARY_TOKEN_BUDGET_MIN = 0;
 export const MEMORY_SUMMARY_TOKEN_BUDGET_MAX = 1000;
 /** 兼容旧引用：仅摘要上限默认值，展示口径须读设置值。 */
 export const MEMORY_SUMMARY_TOKEN_BUDGET = MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT;
+/** 摘要条数上限：每轮最多注入最近 N 条摘要，与注入 Token 上限双控。
+ *  settings 键 `memory.summary_max_count`，默认 50、范围 1–200，与 Rust parse_summary_max_count 同口径。 */
+export const SUMMARY_MAX_COUNT_DEFAULT = 50;
+export const SUMMARY_MAX_COUNT_MIN = 1;
+export const SUMMARY_MAX_COUNT_MAX = 200;
 /**
  * 最近对话轮数（一问一答=1 轮）：每轮原样带给模型的历史长度。
  * 用户可调：settings 键 `chat.recent_rounds`，默认 15、范围 5–100；
@@ -450,6 +455,13 @@ export function parseSummaryTokenBudget(raw: string | null | undefined): number 
 }
 
 /** 解析 settings `chat.recent_rounds` 原始值：缺失/非法回默认 15，越界钳制 5–100。 */
+/** 解析 settings `memory.summary_max_count`：缺失/非法回默认 50，钳制 1–200。 */
+export function parseSummaryMaxCount(raw: string | null | undefined): number {
+  const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(n)) return SUMMARY_MAX_COUNT_DEFAULT;
+  return Math.min(SUMMARY_MAX_COUNT_MAX, Math.max(SUMMARY_MAX_COUNT_MIN, n));
+}
+
 export function parseRecentRounds(raw: string | null | undefined): number {
   const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
   if (!Number.isFinite(n)) return RECENT_ROUNDS_DEFAULT;
@@ -942,6 +954,7 @@ export const SETTING_KEYS = {
   summaryMode: "chat.summary_mode",
   memoryTokenBudget: "memory.token_budget", // 记忆三层注入预算，默认 600、钳制 200-2000（只算三层）
   summaryTokenBudget: "memory.summary_token_budget", // 摘要注入独立上限，默认 200、钳制 0-1000（0=不注入摘要）
+  summaryMaxCount: "memory.summary_max_count", // 摘要条数上限，默认 50、钳制 1-200
   recentRounds: "chat.recent_rounds", // 最近对话轮数全局默认，默认 15、钳制 5-100（朋友级 carryTurns 优先）
   showTokenUsage: "chat.show_token_usage",
   showThinking: "chat.show_thinking",

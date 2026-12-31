@@ -20,7 +20,9 @@ import {
   type FriendInput,
   type LorebookInput,
   type PersonaInput,
+  type ModelBinding,
   type PromptPackView,
+  type ProviderView,
   type SamplingInput,
 } from "../lib/api";
 import {
@@ -127,6 +129,17 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const [groupOptions, setGroupOptions] = useState<string[]>([]);
   // 批次C 高级区：绑定行（详情同源）/ 删除朋友确认
   const [boundModel, setBoundModel] = useState<string | null>(null);
+  // 编辑页内直接调模型（bug 修：原绑定行只跳详情、高级区埋深，
+  // 「编辑人设与模型」进来调不了模型）。抽屉选服务商+模型保存即生效。
+  const [binding, setBinding] = useState<ModelBinding | null>(null);
+  const [bindOpen, setBindOpen] = useState(false);
+  const [bindProviders, setBindProviders] = useState<ProviderView[]>([]);
+  const [bindProviderId, setBindProviderId] = useState("");
+  const [bindModelName, setBindModelName] = useState("");
+  const [bindWindow, setBindWindow] = useState<number | null>(null);
+  const [bindModels, setBindModels] = useState<Array<{ id: string; contextWindow: number | null }>>([]);
+  const [bindError, setBindError] = useState<string | null>(null);
+  const [bindBusy, setBindBusy] = useState(false);
   // P08 创建时选定的绑定（布局屏2）：新建保存落库后立即绑定；失败不回滚
   // 朋友（已落库），详情页未绑定态+消息页横幅会再点名引导，不报假成功。
   const [pendingBinding, setPendingBinding] = useState<PendingBinding | null>(null);
@@ -214,6 +227,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         setRestModeState(rest);
         setDraft(d);
         setBoundModel(view.modelBinding?.model ?? null);
+        setBinding(view.modelBinding ?? null);
         setLorebook(view.lorebook);
         setBaseline(JSON.stringify([d, view.lorebook, on, rest, {}]));
         setLoaded(true);
@@ -362,6 +376,45 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         },
       },
     }));
+
+  const openBindSheet = async () => {
+    setBindError(null); setBindModels([]);
+    const list = await api.providerList().catch(() => [] as ProviderView[]);
+    setBindProviders(list);
+    const cur = binding ?? (pendingBinding ? { providerId: pendingBinding.providerId, model: pendingBinding.model, contextWindow: pendingBinding.contextWindow } : null);
+    const provider = list.find((x) => x.id === cur?.providerId) ?? list[0];
+    setBindProviderId(provider?.id ?? "");
+    setBindModelName(cur?.model ?? provider?.model ?? "");
+    setBindWindow(cur?.contextWindow ?? provider?.contextWindow ?? null);
+    setBindOpen(true);
+  };
+  const fetchBindModels = async () => {
+    if (!bindProviderId) return;
+    setBindBusy(true); setBindError(null);
+    try {
+      const models = await api.providerModels(bindProviderId);
+      setBindModels(models);
+      if (!models.length) setBindError("没拉到模型，可手动输入模型名");
+    } catch (e) { setBindError(String(e)); } finally { setBindBusy(false); }
+  };
+  const saveBindSheet = async () => {
+    const model = bindModelName.trim();
+    if (!bindProviderId) { setBindError("请先添加并选择一个模型服务商"); return; }
+    if (!model) { setBindError("请填写或选择模型名"); return; }
+    if (isNew) {
+      setPendingBinding({ providerId: bindProviderId, model, contextWindow: bindWindow });
+      setBoundModel(model); setBindOpen(false);
+      setEditToast("已选模型，保存朋友后自动绑定");
+      return;
+    }
+    setBindBusy(true); setBindError(null);
+    try {
+      const next: ModelBinding = { providerId: bindProviderId, model, contextWindow: bindWindow, thinkingEffort: binding?.thinkingEffort ?? "none" };
+      await api.friendBindModel(friendId, JSON.stringify(next));
+      setBinding(next); setBoundModel(model); setBindOpen(false);
+      setEditToast("模型已更换");
+    } catch (e) { setBindError(String(e)); } finally { setBindBusy(false); }
+  };
 
   /** 创建内含绑定：朋友落库后按 P08 选择绑定（思考档位默认关，不烧钱）。 */
   const applyPendingBinding = async (savedId: string) => {
@@ -577,6 +630,12 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
 
         {tab === "basic" ? (
           <div data-testid="p07-basic">
+            <button type="button" className="switch-row switch-row--link pressable"
+              data-testid="p07-bind-row-basic" onClick={() => void openBindSheet()}>
+              <span>绑定模型<small>点按直接更换，不用去详情页</small></span>
+              <span className="row-value">{boundModel ?? pendingBinding?.model ?? "未绑定"}</span>
+              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+            </button>
             <div className="avatar-row">
               <button
                 type="button"
@@ -1309,12 +1368,9 @@ setSampling({ temperature: 0.8, maxReplyTokens: 1024, carryTurns: 15 })
                   type="button"
                   className="switch-row switch-row--link pressable"
                   data-testid="p07-bind-row"
-                  onClick={() => {
-                    if (dirty) setLeaveDialog({ kind: "nav", path: `/friend/${friendId}` });
-                    else replaceRoute(`/friend/${friendId}`);
-                  }}
+                  onClick={() => void openBindSheet()}
                 >
-                  <span>绑定模型<small>点按去朋友详情更换</small></span>
+                  <span>绑定模型<small>点按直接更换</small></span>
                   <span className="row-value">{boundModel ?? "未绑定"}</span>
                   <Icon name="chevron-right" size={18} className="entry-row__chevron" />
                 </button>
@@ -1339,6 +1395,55 @@ setSampling({ temperature: 0.8, maxReplyTokens: 1024, carryTurns: 15 })
         ) : null}
 
       </div>
+
+      {bindOpen ? (
+        <Sheet onClose={() => setBindOpen(false)} testId="p07-bind-sheet" tall title={<>绑定模型</>}>
+          {bindProviders.length === 0 ? (
+            <p className="hint-line">还没有模型服务商，先去「我 → 模型服务商」添加。</p>
+          ) : (
+            <>
+              <div className="bind-list" role="listbox" aria-label="选择服务商">
+                {bindProviders.map((pv) => (
+                  <button key={pv.id} type="button" role="option" aria-selected={bindProviderId === pv.id}
+                    className={`switch-row pressable ${bindProviderId === pv.id ? "is-active" : ""}`}
+                    data-testid={`p07-bind-provider-${pv.id}`}
+                    onClick={() => { setBindProviderId(pv.id); setBindModels([]); if (pv.model) setBindModelName(pv.model); setBindWindow(pv.contextWindow ?? null); }}>
+                    <span>{pv.name}<small>{pv.model ?? "未设默认模型"}</small></span>
+                    {bindProviderId === pv.id ? <span className="row-value">已选</span> : null}
+                  </button>
+                ))}
+              </div>
+              <label className="field">
+                <span className="field__label">模型（可拉取选择，也可手动输入）</span>
+                <input className="field__input" value={bindModelName} data-testid="p07-bind-model"
+                  onChange={(e) => setBindModelName(e.target.value)} placeholder="模型名" />
+              </label>
+              <button type="button" className="ghost-button pressable" disabled={bindBusy || !bindProviderId}
+                data-testid="p07-bind-fetch" onClick={() => void fetchBindModels()}>
+                {bindBusy ? "处理中…" : "拉取模型列表"}
+              </button>
+              {bindModels.length ? (
+                <div className="bind-list" role="listbox" aria-label="选择模型">
+                  {bindModels.map((m) => (
+                    <button key={m.id} type="button" role="option" aria-selected={bindModelName === m.id}
+                      className="switch-row pressable" data-testid={`p07-bind-model-${m.id}`}
+                      onClick={() => { setBindModelName(m.id); setBindWindow(m.contextWindow); }}>
+                      <span>{m.id}{m.contextWindow ? <small>上下文 {formatTokens(m.contextWindow)}</small> : null}</span>
+                      {bindModelName === m.id ? <span className="row-value">已选</span> : null}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {bindError ? <p className="form-error" role="alert">{bindError}</p> : null}
+              <div className="leave-actions">
+                <button type="button" className="primary-button pressable" disabled={bindBusy}
+                  data-testid="p07-bind-save" onClick={() => void saveBindSheet()}>保存绑定</button>
+                <button type="button" className="ghost-button pressable" onClick={() => setBindOpen(false)}>取消</button>
+              </div>
+            </>
+          )}
+        </Sheet>
+      ) : null}
 
       {packEdit ? (
         <Sheet

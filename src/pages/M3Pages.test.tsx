@@ -36,12 +36,15 @@ vi.mock("../lib/api", () => {
     summaryMode: "t.sum",
     memoryTokenBudget: "memory.token_budget",
     summaryTokenBudget: "memory.summary_token_budget",
+      summaryMaxCount: "memory.summary_max_count",
     recentRounds: "chat.recent_rounds",
   },
   MEMORY_TOKEN_BUDGET_MIN: 200,
   MEMORY_TOKEN_BUDGET_MAX: 2000,
   MEMORY_SUMMARY_TOKEN_BUDGET_MIN: 0,
   MEMORY_SUMMARY_TOKEN_BUDGET_MAX: 1000,
+  SUMMARY_MAX_COUNT_MIN: 1,
+  SUMMARY_MAX_COUNT_MAX: 200,
   RECENT_ROUNDS_MIN: 5,
   RECENT_ROUNDS_MAX: 100,
   parseMemoryTokenBudget: (raw: string | null | undefined) => {
@@ -51,6 +54,10 @@ vi.mock("../lib/api", () => {
   parseSummaryTokenBudget: (raw: string | null | undefined) => {
     const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
     return Number.isFinite(n) ? Math.min(1000, Math.max(0, n)) : 200;
+  },
+  parseSummaryMaxCount: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(200, Math.max(1, n)) : 50;
   },
   parseRecentRounds: (raw: string | null | undefined) => {
     const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
@@ -259,6 +266,21 @@ describe("P14 设置（M3 验收4）", () => {
     expect(summaryBudget.value).toBe("200");
     fireEvent.change(summaryBudget, { target: { value: "500" } });
     expect(api.settingSet).toHaveBeenCalledWith("memory.summary_token_budget", "500");
+    // 摘要条数上限滑杆默认 50、1–200，改动写 memory.summary_max_count
+    const summaryCount = screen.getByTestId("p14-summary-max-count") as HTMLInputElement;
+    expect(summaryCount.min).toBe("1");
+    expect(summaryCount.max).toBe("200");
+    expect(summaryCount.value).toBe("50");
+    fireEvent.change(summaryCount, { target: { value: "20" } });
+    expect(api.settingSet).toHaveBeenCalledWith("memory.summary_max_count", "20");
+    // 精准滑块：记忆条目/摘要注入步进10、摘要条数步进1，旁带数字框可输精确值
+    expect(budget.step).toBe("10"); expect(summaryBudget.step).toBe("10"); expect(summaryCount.step).toBe("1");
+    fireEvent.blur(screen.getByTestId("p14-memory-token-budget-num"), { target: { value: "650" } });
+    expect(api.settingSet).toHaveBeenCalledWith("memory.token_budget", "650");
+    fireEvent.blur(screen.getByTestId("p14-summary-token-budget-num"), { target: { value: "230" } });
+    expect(api.settingSet).toHaveBeenCalledWith("memory.summary_token_budget", "230");
+    fireEvent.blur(screen.getByTestId("p14-summary-max-count-num"), { target: { value: "37" } });
+    expect(api.settingSet).toHaveBeenCalledWith("memory.summary_max_count", "37");
     // 最近对话轮数滑杆默认 15、5–100，改动写 chat.recent_rounds
     const recentRounds = screen.getByTestId("p14-recent-rounds") as HTMLInputElement;
     expect(recentRounds.min).toBe("5");

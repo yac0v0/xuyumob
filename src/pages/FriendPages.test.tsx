@@ -417,3 +417,36 @@ describe("P07 世界书常驻保存后重进不丢 + 一键全部常驻", () => 
     expect(screen.getByTestId("p07-wb-all-constant").textContent).toContain("已全部常驻");
   });
 });
+
+describe("编辑页内调模型（bug 修）", () => {
+  it("基础页绑定行开抽屉，选服务商改模型保存即绑定不跳页", async () => {
+    boot("/friend-edit/f1");
+    mocks.friendGet.mockResolvedValue({
+      full: {
+        id: "f1", name: "劭思铭", remark: null, avatarPath: null, coverPath: null, signature: null,
+        gender: null, age: null, birthday: null, region: null, tags: [], groupName: null,
+        persona: { mode: "structured", text: "", greeting: "", examples: "", systemPromptOverride: "", fields: { personality: "", background: "", speaking: "", relation: "", bottomLine: "" }, promptPacks: [] },
+        schedule: { start: "08:00", end: "22:00", enabled: true, restReply: "normal", patSuffix: "" },
+      },
+      lorebook: [],
+      modelBinding: { providerId: "pv1", model: "old-model", contextWindow: 128000, thinkingEffort: "low" },
+    });
+    mocks.providerList.mockResolvedValue([
+      { id: "pv1", name: "中转", model: "old-model", contextWindow: 128000 },
+      { id: "pv2", name: "直连", model: "new-model", contextWindow: 256000 },
+    ]);
+    render(<FriendEditPage parentTab="contacts" friendId="f1" />);
+    const row = await screen.findByTestId("p07-bind-row-basic");
+    expect(row.textContent).toContain("old-model");
+    fireEvent.click(row);
+    await screen.findByTestId("p07-bind-sheet");
+    fireEvent.click(screen.getByTestId("p07-bind-provider-pv2"));
+    expect((screen.getByTestId("p07-bind-model") as HTMLInputElement).value).toBe("new-model");
+    fireEvent.click(screen.getByTestId("p07-bind-save"));
+    await waitFor(() => expect(mocks.friendBindModel).toHaveBeenCalledTimes(1));
+    const [fid, json] = mocks.friendBindModel.mock.calls[0];
+    expect(fid).toBe("f1");
+    expect(JSON.parse(json)).toMatchObject({ providerId: "pv2", model: "new-model", contextWindow: 256000, thinkingEffort: "low" });
+    await waitFor(() => expect(screen.getByTestId("p07-bind-row-basic").textContent).toContain("new-model"));
+  });
+});

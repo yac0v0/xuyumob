@@ -4742,18 +4742,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "xuji-core"
-version = "0.3.2"
-source = "git+https://github.com/yac0v0/xuji?tag=v0.3.2#638dcd99daa76bbc34279dad61f9684d4be6a3ff"
-dependencies = [
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "xuyu-engine"
-version = "1.0.40"
+version = "1.0.41"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4775,12 +4765,22 @@ dependencies = [
  "url",
  "uuid",
  "webpki-root-certs",
- "xuji-core",
+ "xuyu-memory-core",
+]
+
+[[package]]
+name = "xuyu-memory-core"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
 name = "xuyumob"
-version = "1.0.40"
+version = "1.0.41"
 dependencies = [
  "base64 0.22.1",
  "chrono",

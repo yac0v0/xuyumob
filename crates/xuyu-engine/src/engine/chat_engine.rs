@@ -107,10 +107,16 @@ pub struct SendParams {
     /// 摘要注入独立上限（settings memory.summary_token_budget，默认 200、
     /// 钳制 0–1000，0=不注入摘要）；壳层 chat_bridge 读 settings 后填入。
     pub summary_token_budget: usize,
+    /// 摘要条数上限（settings memory.summary_max_count，默认 50、钳制 1–200）：
+    /// 每轮最多注入最近 N 条摘要，与注入 Token 上限双控；壳层读 settings 填入。
+    pub summary_max_count: usize,
     /// 朋友高级页的采样参数覆盖（P07），最后参与融合。
     pub sampling_overrides: Option<sampling::SamplingOverrides>,
     /// 思考档位 none/low/high/max（壳层从朋友绑定读入，缺省 none=关闭）。
     pub reasoning_effort: Option<String>,
+    /// 标题命中路由回取的原文块（壳层按摘要关键词查历史消息拼好）：
+    /// 摘要只有标题/梗概，问具体细节时回取对应原文注入，易变段。
+    pub recalled_originals: Option<String>,
 }
 
 /// 供壳层创建流事件通道（避免壳层直接依赖 tokio 类型路径）。
@@ -222,10 +228,28 @@ impl SendParams {
                     })
                     .as_deref(),
             ),
+            summary_max_count: parse_summary_max_count(
+                params
+                    .get("summaryMaxCount")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| v.as_str().map(|t| t.to_string()))
+                    })
+                    .as_deref(),
+            ),
             sampling_overrides,
             reasoning_effort: optional_string(params, "reasoningEffort"),
+            recalled_originals: optional_string(params, "recalledOriginals"),
         })
     }
+}
+
+/// 摘要条数上限解析：缺失/非法回默认 50，钳制 1–200（与前端 parseSummaryMaxCount 同口径）。
+pub fn parse_summary_max_count(raw: Option<&str>) -> usize {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        .map(|n| n.clamp(1, 200) as usize)
+        .unwrap_or(50)
 }
 
 /// M5 修复轮 P1-13：prompt 输入净化——data URL（表情/图片 base64 整串）替换为占位符，
@@ -739,6 +763,7 @@ impl ChatEngine {
             Lorebook,
             LorebookConstant,
             Memory,
+            RecalledOriginal,
             Emotion,
             Quote,
         }
@@ -813,6 +838,12 @@ impl ChatEngine {
         } else {
             Default::default()
         };
+        // 摘要条数上限：只注入最近 N 条（与注入 Token 上限双控，先条数后预算已在核内裁过）
+        let mut context = context;
+        if context.summaries.len() > params.summary_max_count {
+            let drop = context.summaries.len() - params.summary_max_count;
+            context.summaries.drain(..drop);
+        }
         let relevant = Self::dedupe_relevant(&context.relevant_memories, params.content.trim());
         // 本轮真实注入量：实际进 prompt 的锚点 + 相关记忆（去重后）+ 摘要逐条估算，
         // 口径 = 三层预算（默认 600、可调 200–2000）+ 摘要独立上限（默认 200、可调 0–1000）；
@@ -929,6 +960,14 @@ impl ChatEngine {
                         .join("\n")
                 ),
             ));
+        }
+
+        // 标题命中回取原文（易变）：摘要命中后壳层回取的对应历史原文，
+        // 只在本轮问题命中摘要关键词时有值；细节以原文为准。
+        if params.memory_inject {
+            if let Some(recalled) = params.recalled_originals.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                parts.push((Part::RecalledOriginal, format!("\n## 相关原文（此前对话记录，细节以此为准）\n{}", recalled)));
+            }
         }
 
         // 当前时间/休息困倦移至易变尾段（原在摘要后、约束/世界书/记忆前）：
@@ -1060,7 +1099,7 @@ impl ChatEngine {
                 Part::Quote => estimate.quote_tokens += tokens,
                 Part::Lorebook | Part::LorebookConstant => estimate.lorebook_tokens += tokens,
                 Part::Anchors => estimate.anchor_tokens += tokens,
-                Part::Memory => estimate.memory_tokens += tokens,
+                Part::Memory | Part::RecalledOriginal => estimate.memory_tokens += tokens,
                 Part::Summary => estimate.summary_tokens += tokens,
                 Part::Emotion => estimate.emotion_tokens += tokens,
             }
@@ -1611,9 +1650,25 @@ mod tests {
             memory_inject: true,
             memory_token_budget: crate::engine::memory::TOKEN_BUDGET,
             summary_token_budget: crate::engine::memory::SUMMARY_TOKEN_BUDGET,
+            summary_max_count: 50,
             sampling_overrides: None,
             reasoning_effort: None,
+            recalled_originals: None,
         }
+    }
+
+
+    #[test]
+    fn recalled_originals_injected_in_volatile_only_when_memory_on() {
+        let engine = engine();
+        let mut params = base_params();
+        params.recalled_originals = Some("- 用户：那块麒麟玉佩花了三百二十块".to_string());
+        let (stable, volatile) = engine.build_prompt_parts(&params, "", "neutral");
+        assert!(volatile.contains("相关原文") && volatile.contains("三百二十块"), "{volatile}");
+        assert!(!stable.contains("三百二十块"));
+        params.memory_inject = false;
+        let (_, volatile) = engine.build_prompt_parts(&params, "", "neutral");
+        assert!(!volatile.contains("三百二十块"), "注入关时原文不得进 prompt");
     }
 
     #[test]

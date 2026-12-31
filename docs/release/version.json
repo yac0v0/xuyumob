@@ -1,8 +1,8 @@
 {
-  "version": "1.0.40",
-  "versionCode": 1000050,
+  "version": "1.0.41",
+  "versionCode": 1000051,
   "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.36/xuyu-1.0.36-arm64.apk",
   "sha256": "81eddf391d0c3c28d4544a5fcf4ed859923e57d138c6cee5e094d700827e053e",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.40：世界书常驻开关保存修复+一键全部常驻/压缩文案改实（整理记忆摘要，累计占用不会变小）/README 四语真实口吻。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.41：占用口径纠正（记忆系统组装量）+累计消耗显顶栏模型名下/调模型入口修复/去本条消耗行/摘要滑块精准调档/标题命中路由回取原文/内嵌记忆核独立。"
 }

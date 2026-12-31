@@ -1822,3 +1822,6 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+/* demo复刻：累计消耗行在顶栏模型名下（花掉总量，与占用条分开） */
+.chat-page .chat-topbar__spent { font-size: 11px; line-height: 14px; color: var(--ink-3, #8a8f98); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
