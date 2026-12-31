@@ -325,6 +325,50 @@ fn mask(kind: &str, matched: &str) -> String {
     format!("{}…{last2}", chars.iter().take(4).collect::<String>())
 }
 
+/// 真打码（日志写入/导出用）：与扫描同一套形态表与占位过滤，命中段整段
+/// 换成 `[REDACTED]`。导出扫描只报告不删改；日志则必须落盘前就抹掉，
+/// 且导出时再过一遍（双重打码，防旧日志文件里已有明文）。
+pub fn redact_text(text: &str) -> String {
+    if text.len() < 8 {
+        return text.to_string();
+    }
+    let (set, res) = compiled();
+    if !set.is_match(text) {
+        return text.to_string();
+    }
+    let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+    for (idx, re) in res.iter().enumerate() {
+        for m in re.find_iter(text) {
+            if is_placeholder(m.as_str()) {
+                continue;
+            }
+            hits.push((m.start(), m.end(), idx));
+            if hits.len() >= MAX_HITS_PER_TEXT {
+                break;
+            }
+        }
+        if hits.len() >= MAX_HITS_PER_TEXT {
+            break;
+        }
+    }
+    if hits.is_empty() {
+        return text.to_string();
+    }
+    hits.sort_by_key(|&(start, _, idx)| (start, idx));
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end, _) in hits {
+        if start < cursor {
+            continue;
+        }
+        out.push_str(&text[cursor..start]);
+        out.push_str("[REDACTED]");
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 /// 命中出处：label 必填，key 为字段名，suffix 为定位信息（如消息日期）。
 /// 只在真命中时才拼字符串，干净字段零分配。
 #[derive(Debug, Clone, Copy)]
@@ -499,6 +543,24 @@ mod tests {
         assert!(!r.findings[0].preview.contains("AbCdEfGh"));
         let r = scan("密码：hunter2hunter2");
         assert_eq!(r.findings[0].preview, "密码：…r2");
+    }
+
+    #[test]
+    fn redact_text_masks_secrets_and_keeps_clean_text() {
+        let fake = format!("sk-{}", "FakeLogKey0123456789AbCdEf");
+        let raw = format!(
+            "call failed key={fake} Authorization: Bearer FakeBearerToken0123456789 path=/data/data/com.xuyu.app/files/db.sqlite ok"
+        );
+        let clean = redact_text(&raw);
+        assert!(!clean.contains(&fake), "假 key 不得残留: {clean}");
+        assert!(!clean.contains("FakeBearerToken"), "Bearer 不得残留: {clean}");
+        assert!(!clean.contains("/data/data/"), "本机路径不得残留: {clean}");
+        assert!(clean.contains("[REDACTED]"));
+        assert!(clean.contains("call failed"));
+        assert!(clean.contains(" ok"));
+        // 占位示例与普通文本不误伤
+        assert_eq!(redact_text("示例 api_key = \"your-api-key-here\""), "示例 api_key = \"your-api-key-here\"");
+        assert_eq!(redact_text("她是旧书店老板，喜欢雨天煮茶。"), "她是旧书店老板，喜欢雨天煮茶。");
     }
 
     #[test]

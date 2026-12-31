@@ -19,9 +19,12 @@ import { compressDataUrl } from "../lib/image";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 import {
   decodePersonaFile,
+  extractDocxText,
+  isDocxFile,
   parsePersonaFile,
   personaFileSizeError,
 } from "../lib/persona-file";
+import { logInfo, logWarn } from "../lib/logger";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
 import { takeFriendPageTab } from "../lib/nav-hint";
 import { emptyFriendDraft } from "./FriendEditPage";
@@ -227,11 +230,24 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     setImportingLabel("解析人设文件中…");
     setImportError(null);
     try {
-      const { text, encoding } = decodePersonaFile(await readFileBuffer(file));
+      const buf = await readFileBuffer(file);
+      let text: string; let encoding: string = "utf-8";
+      if (isDocxFile(file.name, buf)) { text = await extractDocxText(buf); }
+      else { const d = decodePersonaFile(buf); text = d.text; encoding = d.encoding; }
       const { draft, lorebook, warnings } = parsePersonaFile(text, file.name);
+      // 导入日志只记形态与计数，不记人设正文/文件名
+      logInfo("import", "persona_file_parsed", {
+        encoding,
+        fileBytes: file.size,
+        textChars: text.length,
+        lorebookCount: lorebook.length,
+        warningCount: warnings.length,
+        personaMode: draft.persona.mode,
+      });
       if (encoding === "gbk") warnings.unshift("文件不是 UTF-8 编码，已按 GBK 读取，请核对预览有无乱码。");
       setPreview({ card: null, draft, lorebook, source: "persona", warnings, filename: file.name });
     } catch (e) {
+      logWarn("import", "persona_file_parse_failed", { fileBytes: file.size, error: String(e) });
       setImportError(`人设文件解析失败：${String(e)}`);
     } finally {
       setImporting(false);
@@ -388,7 +404,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               onClick={() => personaFileInput.current?.click()} data-testid="p08-import-persona">
               <Icon name="file" size={20} />
               <span className="provider-row__text">
-                <span className="provider-row__name">导入人设文件（md/txt）</span>
+                <span className="provider-row__name">导入人设文件（docx/md/txt）</span>
                 <span className="provider-row__meta">本地解析、不耗 Token，导入前先预览可改；上限 2MB</span>
               </span>
               <Icon name="chevron-right" size={18} className="entry-row__chevron" />
@@ -445,7 +461,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
         <input ref={fileInput} type="file" accept=".json,.png,application/json,image/png"
           aria-label="选择角色卡文件" hidden data-testid="p08-file-input"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickFile(f); e.target.value = ""; }} />
-        <input ref={personaFileInput} type="file" accept=".md,.txt,text/markdown,text/plain"
+        <input ref={personaFileInput} type="file" accept=".md,.txt,.docx,text/markdown,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           aria-label="选择人设文件" hidden data-testid="p08-persona-file-input"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickPersonaFile(f); e.target.value = ""; }} />
       </div>

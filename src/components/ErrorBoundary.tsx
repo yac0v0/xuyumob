@@ -3,6 +3,7 @@
  * 显示紧凑错误卡与「重新加载」恢复入口；错误信息仅本地展示，不含 Key/聊天内容。
  */
 import { Component, type ReactNode } from "react";
+import { logError } from "../lib/logger";
 
 interface Props {
   children: ReactNode;
@@ -20,8 +21,9 @@ export default class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error): void {
-    // 关键路径异常本地留痕（控制台，不落盘敏感内容）
+    // 关键路径异常本地留痕（结构化日志，只记消息不记堆栈）
     console.error("[xuyu] 页面渲染异常:", error.message);
+    logError("app", "render_error", { message: error.message });
   }
 
   private reset = (): void => {

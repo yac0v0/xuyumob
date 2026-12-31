@@ -441,3 +441,56 @@ function addLorebookEntry(
     constant: isConstant,
   });
 }
+
+/** docx 原生导入：本地解 zip 取 word/document.xml，零依赖零 Token。 */
+export async function extractDocxText(buf: ArrayBuffer | Uint8Array): Promise<string> {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // 找 EOCD
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= 0; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("不是有效的 docx 文件");
+  const count = view.getUint16(eocd + 10, true);
+  let off = view.getUint32(eocd + 16, true);
+  const dec = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (view.getUint32(off, true) !== 0x02014b50) break;
+    const method = view.getUint16(off + 10, true);
+    const compSize = view.getUint32(off + 20, true);
+    const nameLen = view.getUint16(off + 28, true);
+    const extraLen = view.getUint16(off + 30, true);
+    const commentLen = view.getUint16(off + 32, true);
+    const localOff = view.getUint32(off + 42, true);
+    const name = dec.decode(bytes.subarray(off + 46, off + 46 + nameLen));
+    if (name === "word/document.xml") {
+      const lNameLen = view.getUint16(localOff + 26, true);
+      const lExtraLen = view.getUint16(localOff + 28, true);
+      const start = localOff + 30 + lNameLen + lExtraLen;
+      const comp = bytes.subarray(start, start + compSize);
+      let xmlBytes: Uint8Array;
+      if (method === 0) xmlBytes = comp;
+      else if (method === 8) {
+        const stream = new Response(comp as BodyInit).body!.pipeThrough(new DecompressionStream("deflate-raw"));
+        xmlBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+      } else throw new Error(`docx 压缩方式不支持（${method}）`);
+      const xml = dec.decode(xmlBytes);
+      return xml
+        .replace(/<w:tab[^>]*\/>/g, "\t")
+        .replace(/<\/w:p>/g, "\n")
+        .replace(/<[^>]+>/g, "")
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+        .replace(/&amp;/g, "&")
+        .replace(/\n{3,}/g, "\n\n").trim();
+    }
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  throw new Error("docx 里没有正文（word/document.xml）");
+}
+
+export function isDocxFile(filename: string, buf: ArrayBuffer | Uint8Array): boolean {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  return /\.docx$/i.test(filename) || (bytes[0] === 0x50 && bytes[1] === 0x4b);
+}

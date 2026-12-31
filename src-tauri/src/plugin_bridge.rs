@@ -9,6 +9,34 @@ use xuyu_engine::plugin::{InstalledPlugin, PluginInspect, PluginManifest};
 
 use crate::state::AppState;
 
+/// 日志只记主机名：完整 URL 可能带令牌参数，绝不进日志。
+fn host_of(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+fn log_asset(state: &AppState, id: &str, kind: &str, outcome: Result<usize, &str>) {
+    match outcome {
+        Ok(count) => state.log_event(
+            "DEBUG",
+            "plugin",
+            "asset_loaded",
+            &format!("id={id} kind={kind} entries={count}"),
+        ),
+        Err(e) => state.log_event(
+            "ERROR",
+            "plugin",
+            "asset_load_failed",
+            &format!("id={id} kind={kind} error={e}"),
+        ),
+    }
+}
+
 pub(crate) fn root_of(state: &AppState) -> std::path::PathBuf {
     state.data_dir.join("plugins")
 }
@@ -31,19 +59,35 @@ pub fn plugin_install(
     let db = crate::state::lock_recover(&state.db);
     // auto=true 为自动/批量更新通道：引擎侧按信任分级拦截非 official；
     // 手动逐包安装/更新不传或传 false。
-    xuyu_engine::plugin::install_governed(
+    let auto = auto.unwrap_or(false);
+    let result = xuyu_engine::plugin::install_governed(
         db.conn(),
         &root,
         &bytes,
-        auto.unwrap_or(false),
+        auto,
         xuyu_engine::plugin::OFFICIAL_SIGNATURE_PINS,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+    match &result {
+        Ok(m) => state.log_event(
+            "INFO",
+            "plugin",
+            "installed",
+            &format!("id={} kind={} version={} auto={} bytes={}", m.id, m.kind, m.version, auto, bytes.len()),
+        ),
+        Err(e) => state.log_event(
+            "ERROR",
+            "plugin",
+            "install_failed",
+            &format!("auto={} bytes={} error={e}", auto, bytes.len()),
+        ),
+    }
+    result
 }
 
 /// M4 审计③：本地导入先解析 manifest（含权限声明）展示，用户确认后才 install。
 #[tauri::command]
-pub fn plugin_inspect(b64: String) -> Result<PluginInspect, String> {
+pub fn plugin_inspect(state: State<'_, AppState>, b64: String) -> Result<PluginInspect, String> {
     if b64.len() > 70 * 1024 * 1024 {
         return Err("插件包过大（上限 50MB）".to_string());
     }
@@ -51,26 +95,56 @@ pub fn plugin_inspect(b64: String) -> Result<PluginInspect, String> {
         .decode(b64.trim())
         .map_err(|e| format!("插件包解码失败: {e}"))?;
     // 含信任分级/受限面，本地导入确认前先明示（自声明不提升等级）。
-    xuyu_engine::plugin::inspect_package(&bytes).map_err(|e| e.to_string())
+    let result = xuyu_engine::plugin::inspect_package(&bytes).map_err(|e| e.to_string());
+    match &result {
+        Ok(info) => state.log_event(
+            "INFO",
+            "plugin",
+            "inspected",
+            &format!("id={} kind={} trust={:?} restricted={}", info.manifest.id, info.manifest.kind, info.trust, info.restricted),
+        ),
+        Err(e) => state.log_event("WARN", "plugin", "inspect_failed", &format!("bytes={} error={e}", bytes.len())),
+    }
+    result
 }
 
 #[tauri::command]
 pub fn plugin_uninstall(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let root = root_of(&state);
     let db = crate::state::lock_recover(&state.db);
-    xuyu_engine::plugin::uninstall(db.conn(), &root, &id).map_err(|e| e.to_string())
+    let result = xuyu_engine::plugin::uninstall(db.conn(), &root, &id).map_err(|e| e.to_string());
+    match &result {
+        Ok(()) => state.log_event("INFO", "plugin", "uninstalled", &format!("id={id}")),
+        Err(e) => state.log_event("ERROR", "plugin", "uninstall_failed", &format!("id={id} error={e}")),
+    }
+    result
 }
 
 #[tauri::command]
 pub fn plugin_list(state: State<'_, AppState>) -> Result<Vec<InstalledPlugin>, String> {
     let db = crate::state::lock_recover(&state.db);
-    xuyu_engine::plugin::list_installed(db.conn(), &root_of(&state)).map_err(|e| e.to_string())
+    let result = xuyu_engine::plugin::list_installed(db.conn(), &root_of(&state)).map_err(|e| e.to_string());
+    match &result {
+        Ok(list) => state.log_event(
+            "DEBUG",
+            "plugin",
+            "loaded",
+            &format!("total={} enabled={}", list.len(), list.iter().filter(|p| p.enabled).count()),
+        ),
+        Err(e) => state.log_event("ERROR", "plugin", "load_failed", &format!("error={e}")),
+    }
+    result
 }
 
 #[tauri::command]
 pub fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
     let db = crate::state::lock_recover(&state.db);
-    xuyu_engine::plugin::set_enabled(db.conn(), &id, enabled).map_err(|e| e.to_string())
+    let result = xuyu_engine::plugin::set_enabled(db.conn(), &id, enabled).map_err(|e| e.to_string());
+    match &result {
+        Ok(()) => state.log_event("INFO", "plugin", "set_enabled", &format!("id={id} enabled={enabled}")),
+        Err(e) => state.log_event("ERROR", "plugin", "set_enabled_failed", &format!("id={id} enabled={enabled} error={e}")),
+    }
+    result
 }
 
 /// 资产消费守卫：只读 DB 已登记、已启用、类型匹配且（带签名时）验签通过的插件。
@@ -97,8 +171,10 @@ fn guard_asset(state: &AppState, id: &str, kind: &str) -> Result<InstalledPlugin
 
 #[tauri::command]
 pub fn plugin_emoji_images(state: State<'_, AppState>, id: String) -> Result<Vec<(String, String)>, String> {
-    guard_asset(&state, &id, "emoji")?;
-    xuyu_engine::plugin::emoji_images(&root_of(&state), &id).map_err(|e| e.to_string())
+    let result = guard_asset(&state, &id, "emoji")
+        .and_then(|_| xuyu_engine::plugin::emoji_images(&root_of(&state), &id).map_err(|e| e.to_string()));
+    log_asset(&state, &id, "emoji", result.as_ref().map(|v| v.len()).map_err(|e| e.as_str()));
+    result
 }
 
 #[tauri::command]
@@ -106,8 +182,10 @@ pub fn plugin_prompt_entries(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<(String, String)>, String> {
-    guard_asset(&state, &id, "prompt")?;
-    xuyu_engine::plugin::prompt_entries(&root_of(&state), &id).map_err(|e| e.to_string())
+    let result = guard_asset(&state, &id, "prompt")
+        .and_then(|_| xuyu_engine::plugin::prompt_entries(&root_of(&state), &id).map_err(|e| e.to_string()));
+    log_asset(&state, &id, "prompt", result.as_ref().map(|v| v.len()).map_err(|e| e.as_str()));
+    result
 }
 
 #[tauri::command]
@@ -116,16 +194,27 @@ pub fn plugin_theme_variables(
     id: String,
     variant: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let hit = guard_asset(&state, &id, "theme")?;
-    // 以 DB 登记 manifest 复核落盘 manifest（签名不覆盖 manifest 本身，
-    // 改 variants 指向/字色在此拦截），引擎内再验内容签名。
-    xuyu_engine::plugin::theme_variables_variant_checked(
-        &root_of(&state),
+    let result = guard_asset(&state, &id, "theme").and_then(|hit| {
+        // 以 DB 登记 manifest 复核落盘 manifest（签名不覆盖 manifest 本身，
+        // 改 variants 指向/字色在此拦截），引擎内再验内容签名。
+        xuyu_engine::plugin::theme_variables_variant_checked(
+            &root_of(&state),
+            &id,
+            variant.as_deref(),
+            Some(&hit.manifest),
+        )
+        .map_err(|e| e.to_string())
+    });
+    log_asset(
+        &state,
         &id,
-        variant.as_deref(),
-        Some(&hit.manifest),
-    )
-    .map_err(|e| e.to_string())
+        "theme",
+        result
+            .as_ref()
+            .map(|v| v.as_object().map(|o| o.len()).unwrap_or(0))
+            .map_err(|e| e.as_str()),
+    );
+    result
 }
 
 #[derive(Serialize)]
@@ -139,17 +228,56 @@ pub struct RegistryResult {
 /// registry 三源降级：按顺序请求，首个 200 且 JSON 合法的源胜出；全部失败报错
 /// （前端用缓存兜底并展示重试，不白屏）。
 #[tauri::command]
-pub async fn plugin_registry_fetch(urls: Vec<String>) -> Result<RegistryResult, String> {
-    let (source_url, items) = xuyu_engine::plugin::fetch_registry(&urls).await.map_err(|e| e.to_string())?;
+pub async fn plugin_registry_fetch(
+    state: State<'_, AppState>,
+    urls: Vec<String>,
+) -> Result<RegistryResult, String> {
+    let started = std::time::Instant::now();
+    let result = xuyu_engine::plugin::fetch_registry(&urls).await.map_err(|e| e.to_string());
+    match &result {
+        Ok((source_url, _)) => state.log_event(
+            "INFO",
+            "plugin",
+            "registry_fetched",
+            &format!("host={} sources={} durationMs={}", host_of(source_url), urls.len(), started.elapsed().as_millis()),
+        ),
+        Err(e) => state.log_event(
+            "WARN",
+            "network",
+            "registry_fetch_failed",
+            &format!("sources={} durationMs={} error={e}", urls.len(), started.elapsed().as_millis()),
+        ),
+    }
+    let (source_url, items) = result?;
     Ok(RegistryResult { source_url, items })
 }
 
 /// 市场下载：返回字节；SHA-256 与清单不一致直接拒绝（不落盘、不安装）。
 #[tauri::command]
-pub async fn plugin_download(url: String, expect_sha256: String) -> Result<String, String> {
-    let bytes = xuyu_engine::plugin::download_verified(&url, &expect_sha256)
+pub async fn plugin_download(
+    state: State<'_, AppState>,
+    url: String,
+    expect_sha256: String,
+) -> Result<String, String> {
+    let started = std::time::Instant::now();
+    let result = xuyu_engine::plugin::download_verified(&url, &expect_sha256)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string());
+    match &result {
+        Ok(bytes) => state.log_event(
+            "INFO",
+            "plugin",
+            "downloaded",
+            &format!("host={} bytes={} durationMs={}", host_of(&url), bytes.len(), started.elapsed().as_millis()),
+        ),
+        Err(e) => state.log_event(
+            "WARN",
+            "network",
+            "plugin_download_failed",
+            &format!("host={} durationMs={} error={e}", host_of(&url), started.elapsed().as_millis()),
+        ),
+    }
+    let bytes = result?;
     Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
 }
 

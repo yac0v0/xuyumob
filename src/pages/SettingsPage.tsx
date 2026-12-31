@@ -32,6 +32,7 @@ import { useLang, type I18nKey } from "../lib/i18n";
 import { speakWithVoice, vibrateIfEnabled } from "../lib/notify";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { PluginSlot } from "../components/PluginSlot";
+import { exportLogs } from "../lib/logger";
 
 function fmtToggle(v: string | null, def: boolean): boolean {
   if (v == null) return def;
@@ -72,6 +73,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [wiping, setWiping] = useState(false);
   const [folds, setFolds] = useState<Record<string, boolean>>(loadFolds);
   const [pluginCounts, setPluginCounts] = useState<{ total: number; enabled: number } | null>(null);
+  const [exportingLogs, setExportingLogs] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -201,6 +203,33 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                   <Icon name="chevron-right" size={18} className="entry-row__chevron" />
                 </button>
               ))}
+            </div>
+            <div className="entry-list">
+              <button
+                type="button"
+                className="provider-row pressable"
+                data-testid="p14-export-logs"
+                disabled={exportingLogs}
+                onClick={() => {
+                  if (exportingLogs) return;
+                  setExportingLogs(true);
+                  void exportLogs(__APP_VERSION__)
+                    .then((r) => setToast(t(r.shared ? "entry.exportLogsShared" : "entry.exportLogsDone")))
+                    .catch((e) => {
+                      // 用户取消分享不算失败
+                      if (e instanceof Error && e.name === "AbortError") return;
+                      setToast(`${t("entry.exportLogsFailed")}：${String(e)}`);
+                    })
+                    .finally(() => setExportingLogs(false));
+                }}
+              >
+                <Icon name="download" size={20} />
+                <span className="provider-row__text">
+                  <span className="provider-row__name">{t("entry.exportLogs")}</span>
+                  <span className="provider-row__meta">{t("entry.exportLogsMeta")}</span>
+                </span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
             </div>
             {/* 插件宿主：设置页插件槽（仅启用插件时呈现） */}
             <PluginSlot id="settings.plugins" />

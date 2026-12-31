@@ -83,6 +83,16 @@ impl AppState {
     pub fn log(&self, level: &str, message: &str) {
         let _ = append_log(&self.log_dir, level, message);
     }
+
+    /// 结构化日志条目：`[模块] 事件 详情`（详情只放计数/状态/耗时等指标，
+    /// 不放人设/聊天正文；写入时 append_log 统一打码）。
+    pub fn log_event(&self, level: &str, module: &str, event: &str, detail: &str) {
+        if detail.is_empty() {
+            self.log(level, &format!("[{module}] {event}"));
+        } else {
+            self.log(level, &format!("[{module}] {event} {detail}"));
+        }
+    }
 }
 
 /// 日志脱敏：永不落 Key 明文。覆盖形态（M5 修复轮 P1-28）：
@@ -90,8 +100,11 @@ impl AppState {
 /// （≥40 位 base64/hex 字符且大小写+数字混合）。普通句子/URL 不受影响。
 pub fn sanitize_log_message(message: &str) -> String {
     // 先走引擎统一脱敏（api_key/apiKey/x-api-key/Authorization Basic 等赋值形态），
-    // 再走下方长串启发式。
-    let message = &xuyu_engine::providers::redact_secrets(message);
+    // 再走导出扫描同形态表真打码（已知令牌/JWT/URL 凭据/本机路径），
+    // 最后走下方长串启发式。写入与导出共用本函数 = 双重打码。
+    let message = &xuyu_engine::export_scan::redact_text(
+        &xuyu_engine::providers::redact_secrets(message),
+    );
     let bytes = message.as_bytes();
     let mut out = String::with_capacity(message.len());
     let mut i = 0usize;
@@ -203,6 +216,42 @@ pub fn append_log(log_dir: &Path, level: &str, message: &str) -> std::io::Result
     let line = format!("{} {} {}\n", now_ms(), level, clean);
     let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(line.as_bytes())
+}
+
+/// 导出日志总上限（字节）：轮转文件全读后只留尾部，防导出文件过大分享失败。
+pub const MAX_LOG_EXPORT_BYTES: usize = 4 * 1024 * 1024;
+
+/// 全量日志导出文本：轮转文件（旧→新）+ 当前文件拼接，逐行再过一遍
+/// sanitize（导出二次打码，旧版本写入的明文也在此抹掉），超限留尾部并标注。
+pub fn read_log_export(log_dir: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for i in (1..=MAX_LOG_ROTATED).rev() {
+        if let Ok(text) = fs::read_to_string(log_dir.join(format!("app.log.{i}"))) {
+            parts.push(text);
+        }
+    }
+    if let Ok(text) = fs::read_to_string(log_dir.join("app.log")) {
+        parts.push(text);
+    }
+    let joined = parts.join("");
+    let mut clean = String::with_capacity(joined.len());
+    for line in joined.lines() {
+        clean.push_str(&sanitize_log_message(line));
+        clean.push('\n');
+    }
+    if clean.len() > MAX_LOG_EXPORT_BYTES {
+        // 按字符边界切尾，避免切碎 UTF-8。
+        let mut start = clean.len() - MAX_LOG_EXPORT_BYTES;
+        while start < clean.len() && !clean.is_char_boundary(start) {
+            start += 1;
+        }
+        // 对齐到下一行首，不留半行。
+        if let Some(nl) = clean[start..].find('\n') {
+            start += nl + 1;
+        }
+        return format!("[日志过长，仅导出最近 {} 字节]\n{}", MAX_LOG_EXPORT_BYTES, &clean[start..]);
+    }
+    clean
 }
 
 /// 初始化数据目录：建库、跑迁移链（迁移前自动快照）、写启动日志。
@@ -339,14 +388,14 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
     {
         let db_guard = lock_recover(&state.db);
         if let Err(e) = xuyu_engine::db::social_ops::seed_example_friend_if_needed(db_guard.conn()) {
-            let _ = append_log(&state.log_dir, "WARN", &format!("示例朋友预置失败：{e}"));
+            let _ = append_log(&state.log_dir, "WARN", &format!("[app] seed_example_failed error={e}"));
         }
     }
 
     state.log(
         "INFO",
         &format!(
-            "app started version={} versionCode={} schema={} migratedFrom={} migratedTo={} applied={:?}",
+            "[app] startup version={} versionCode={} schema={} migratedFrom={} migratedTo={} applied={:?}",
             env!("CARGO_PKG_VERSION"),
             env!("XUYU_VERSION_CODE"),
             schema,
@@ -391,6 +440,28 @@ mod tests {
         assert!(clean.contains("call provider with"));
         // 普通短横线文本不受影响
         assert_eq!(sanitize_log_message("key_ref=provider:openai masked=sk-…7766"), "key_ref=provider:openai masked=sk-…7766");
+    }
+
+    #[test]
+    fn read_log_export_redacts_again_and_merges_rotated() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        // 模拟旧版本直写进文件的明文（绕过写入打码），导出必须二次抹掉。
+        let fake = format!("sk-{}", "FakeExportKey0123456789AbCd");
+        fs::write(
+            log_dir.join("app.log.1"),
+            format!("1000 INFO [chat] old key={fake}\n"),
+        )
+        .unwrap();
+        append_log(&log_dir, "INFO", &format!("[chat] send key={fake} tokens=12")).unwrap();
+        let exported = read_log_export(&log_dir);
+        assert!(!exported.contains(&fake), "导出不得含明文 key: {exported}");
+        assert!(exported.contains("[chat] old"), "轮转文件应并入导出: {exported}");
+        assert!(exported.contains("[chat] send"), "当前文件应并入导出: {exported}");
+        assert!(exported.contains("tokens=12"));
+        // 旧在前、新在后
+        assert!(exported.find("[chat] old").unwrap() < exported.find("[chat] send").unwrap());
     }
 
     #[test]
@@ -464,7 +535,7 @@ mod tests {
         let data_dir = dir.path().join("appdata");
         let state = init_state(&data_dir).unwrap();
         let log = fs::read_to_string(state.log_dir.join("app.log")).unwrap();
-        assert!(log.contains("app started"));
+        assert!(log.contains("[app] startup"));
         assert!(log.contains(&format!("version={}", env!("CARGO_PKG_VERSION"))));
 
         let secret = "sk-xuyu-HOST-TEST-0123456789abcdef-SECRET";

@@ -254,3 +254,16 @@ describe("编码与大小校验", () => {
     expect(personaFileSizeError(PERSONA_FILE_MAX_BYTES + 1)).toContain("上限 2MB");
   });
 });
+
+import { extractDocxText, isDocxFile } from "./persona-file";
+import { readFileSync } from "node:fs";
+describe("docx 原生导入", () => {
+  it("真实人设 docx 解出正文并识别姓名", async () => {
+    const buf = readFileSync("/home/hatch/workspace/user/files/______0_k6r3.docx");
+    expect(isDocxFile("x.docx", buf)).toBe(true);
+    const text = await extractDocxText(buf);
+    expect(text.length).toBeGreaterThan(20000);
+    const { draft } = parsePersonaFile(text, "人设.docx");
+    expect(draft.name).toBe("劭思铭");
+  });
+});

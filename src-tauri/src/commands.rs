@@ -5,7 +5,7 @@ use tauri::State;
 use xuyu_engine::keystore::{status_of, validate_key_ref, SecretStatus};
 
 use crate::keystore_bridge;
-use crate::state::{append_log, AppState};
+use crate::state::{append_log, read_log_export, sanitize_log_message, AppState};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,7 +213,7 @@ pub fn keystore_store(
     state.log(
         "INFO",
         &format!(
-            "keystore store key_ref={} masked={} backend={}",
+            "[keystore] store key_ref={} masked={} backend={}",
             status.key_ref,
             status.masked.as_deref().unwrap_or(""),
             status.backend
@@ -242,7 +242,7 @@ pub fn keystore_delete(
     let status = status_of(backend.as_ref(), &key_ref).map_err(|e| e.to_string())?;
     state.log(
         "INFO",
-        &format!("keystore delete key_ref={key_ref} removed={removed}"),
+        &format!("[keystore] delete key_ref={key_ref} removed={removed}"),
     );
     Ok(status)
 }
@@ -257,6 +257,7 @@ pub fn system_insets() -> crate::system_ui_bridge::Insets {
 #[tauri::command]
 pub fn log_line(state: State<'_, AppState>, level: String, message: String) -> Result<(), String> {
     let level = match level.to_ascii_uppercase().as_str() {
+        "DEBUG" => "DEBUG",
         "WARN" => "WARN",
         "ERROR" => "ERROR",
         _ => "INFO",
@@ -265,12 +266,23 @@ pub fn log_line(state: State<'_, AppState>, level: String, message: String) -> R
     append_log(Path::new(&state.log_dir), level, &message).map_err(|e| e.to_string())
 }
 
-/// 读取最近 N 行本地日志（诊断导出用；日志写入时已脱敏，不含 Key/聊天内容）。
+/// 读取最近 N 行本地日志（诊断导出用；写入时已脱敏，读出再打码一遍）。
 #[tauri::command]
 pub fn log_tail(state: State<'_, AppState>, max_lines: usize) -> Result<String, String> {
     let path = Path::new(&state.log_dir).join("app.log");
     let content = std::fs::read_to_string(&path).unwrap_or_default();
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(max_lines.min(200));
-    Ok(lines[start..].join("\n"))
+    Ok(lines[start..]
+        .iter()
+        .map(|l| sanitize_log_message(l))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// 全量日志导出（设置页「导出日志」）：轮转+当前文件合并，逐行二次打码，
+/// 超 4MiB 只留尾部。前端再拼前端环形缓冲并整体打码后分享/下载。
+#[tauri::command]
+pub fn log_export(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(read_log_export(Path::new(&state.log_dir)))
 }

@@ -24,7 +24,7 @@ import json, pathlib, re, sys
 CORE = ["core:app:allow-exit", "core:app:allow-register-listener",
         "core:app:allow-remove-listener", "core:event:allow-listen",
         "core:event:allow-unlisten"]
-DENIED = {"keystore_store", "keystore_get", "keystore_delete", "log_line"}
+DENIED = {"keystore_store", "keystore_get", "keystore_delete"}
 BEGIN, END = "// ACL-COMMANDS-BEGIN", "// ACL-COMMANDS-END"
 
 
@@ -41,7 +41,7 @@ def gen_capability(tiers):
         "identifier": "default",
         "description": "main 窗口唯一能力：core 最小集 5 条（exit/返回监听/事件监听，"
                        f"不用 core:default 九组默认集）+ AppManifest 自有命令白名单 {len(tiers['handler_order']) - len(DENIED)} 条；"
-                       "keystore_*/log_line 前端零调用显式 deny；无 remote、无其他窗口。"
+                       "keystore_* 前端零调用显式 deny；log_line/log_export 为中央日志器落盘与导出；无 remote、无其他窗口。"
                        "本文件由 scripts/check-command-acl.py --write 生成，勿手改。",
         "windows": ["main"],
         "permissions": perms,

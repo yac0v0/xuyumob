@@ -288,11 +288,17 @@ pub fn prompt_pack_block_for(
     }
     // 自动注入总量封顶（200KB）：多包叠加不得无上限爆上下文与 Token。
     let mut block = String::from("\n=== 提示词包（自动注入） ===\n");
+    let mut included = 0usize;
     for (name, text) in &picked {
         if block.len() + text.len() > 200_000 {
             break;
         }
         block.push_str(&format!("【{}】\n{}\n", name, text));
+        included += 1;
+    }
+    // 首包即超封顶时不得返回只有标题的幻影块（占用计了、内容没注入）。
+    if included == 0 {
+        return None;
     }
     let tokens = est_tokens(&block);
     Some((block, tokens))
@@ -1404,6 +1410,17 @@ mod tests {
         // 删除
         assert!(delete_prompt_pack(&conn, &b).unwrap());
         assert_eq!(list_prompt_packs(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn prompt_pack_oversized_first_pack_no_phantom_header_block() {
+        let (_d, conn) = test_db();
+        seed_friend(&conn, "f1", "朋友一", None);
+        // 单包内容逼近 200KB 上限、加标题后超注入封顶：不得返回只有
+        // 标题的块（占用计入而内容未注入的幻影闭环）。
+        let big = "字".repeat(66_660); // UTF-8 约 199_980 字节
+        save_prompt_pack(&conn, None, "大包", &big, "global", None, true).unwrap();
+        assert!(prompt_pack_block_for(&conn, "f1", &[]).is_none());
     }
 
     #[test]

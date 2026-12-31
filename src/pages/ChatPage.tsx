@@ -41,7 +41,7 @@ import { takeChatAnchor } from "../lib/nav-hint";
 import { chatBgCssAsync, onChatBgChanged } from "../lib/theme";
 import { displayName } from "../lib/display";
 import { formatTokens } from "../lib/num";
-import { PluginSlot } from "../components/PluginSlot";
+import { PluginSlot, effectivePluginScope, loadPluginPrefs } from "../components/PluginSlot";
 import { avatarColor } from "../components/Avatar";
 import {
   isRestingEnabled,
@@ -731,7 +731,7 @@ export function ChatPage({
     };
   }, [friendId]);
   // P11 插件：提示词包 chips（生效范围明示）与表情包分组（P05 真实可用）
-  const [packPrompts, setPackPrompts] = useState<Array<{ packName: string; scope: string; label: string; text: string }>>([]);
+  const [packPrompts, setPackPrompts] = useState<Array<{ id: string; packName: string; scope: string; label: string; text: string }>>([]);
   const [packEmojis, setPackEmojis] = useState<Array<{ packName: string; items: Array<[string, string]> }>>([]);
   const [menuFor, setMenuFor] = useState<ChatMessageRow | null>(null);
   const [speaking, setSpeaking] = useState(false); // 批次C-30 朗读可停
@@ -740,6 +740,9 @@ export function ChatPage({
   // 临时提示词芯片开关态（定版 .pack-chip-on）：选中即插入输入框、取消即移除，
   // 发送后自动清选（仅本次）；键 = packName|label|text。
   const [tempChips, setTempChips] = useState<ReadonlySet<string>>(new Set());
+  // 已选芯片的插入文本（键同 tempChips）：草稿持久化时剥离——芯片仅本次，
+  // 不得随草稿恢复在下次进页时冒充用户手打内容再次发送。
+  const tempChipTextsRef = useRef<Map<string, string>>(new Map());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false); // 上下文占用明细
   const [turnUsageFor, setTurnUsageFor] = useState<ChatMessageRow | null>(null); // 本轮用量
@@ -843,7 +846,7 @@ export function ChatPage({
     setQuoteRole(null);
     setEmojiTab("default");
     setPanel("none");
-    setMenuFor(null); setSettingsOpen(false); setTempChips(new Set());
+    setMenuFor(null); setSettingsOpen(false); setTempChips(new Set()); tempChipTextsRef.current.clear();
     setUsageOpen(false); setTurnUsageFor(null); setMemoryOpen(false);
     setCtxUsage(null); setCtxLoadError(false); // 上下文占用每角色独立，切人不串上一位
     setPacksOpen(false); setSearchOpen(false); setClearConfirm(false);
@@ -909,6 +912,29 @@ export function ChatPage({
     void m9Api.promptPackList().then(setDbPacks).catch(() => undefined);
   }, []);
   useEffect(() => { reloadDbPacks(); }, [reloadDbPacks]);
+  // 本朋友可见的自建包（全局 + 专属本朋友）：抽屉只列这些——旧实现全量
+  // 列出，他朋友的专属包也标「仅本朋友」且可在此启停/删除（串角色）。
+  const visibleDbPacks = dbPacks.filter(
+    (pk) => pk.scope === "global" || (pk.scope === "friend" && pk.friendId === friendId),
+  );
+  // 自建包注入顺序（order_index）：与可见邻居交换在全量表中的位置后整表
+  // 排序落库，他朋友专属包的相对顺序不被扰动。旧实现后端 reorder 与
+  // 前端 API 都在、却没有任何排序入口，注入序只能按创建序。
+  const moveDbPack = (packId: string, delta: number) => {
+    const visible = visibleDbPacks;
+    const vi = visible.findIndex((pk) => pk.id === packId);
+    const vj = vi + delta;
+    if (vi < 0 || vj < 0 || vj >= visible.length) return;
+    const next = [...dbPacks];
+    const i = next.findIndex((pk) => pk.id === visible[vi].id);
+    const j = next.findIndex((pk) => pk.id === visible[vj].id);
+    [next[i], next[j]] = [next[j], next[i]];
+    setDbPacks(next);
+    void m9Api.promptPackReorder(next.map((pk) => pk.id)).catch(() => {
+      showToast("排序没成功，已还原");
+      reloadDbPacks();
+    });
+  };
 
   // 上下文分层用量（人设/记忆/历史）：点开占用明细即取，只查当前朋友（每角色独立）。
   useEffect(() => {
@@ -1134,22 +1160,37 @@ export function ChatPage({
   }, []);
 
   // P11：已装提示词包（全局 / 仅当前朋友，防人设串联）与表情包（P05 面板）。
+  // 生效范围以后端同口径为准：settings 覆盖（plugin.scope.<id>）优先于
+  // manifest.scope，空 scope=全局——旧实现只认 manifest，用户改成「仅某
+  // 朋友」后芯片/抽屉仍在其他朋友处出现（后端注入已跟随、前端没跟）。
+  // hybrid 闭环：已启用的包每轮自动注入，芯片只供未启用的包一次性临时
+  // 插入（旧实现芯片只列已启用包，点选即与自动注入双份进 prompt，
+  // 未启用的插件包反而无从临时用）。
   useEffect(() => {
     void (async () => {
       try {
         const packs = await pluginApi.list();
+        await loadPluginPrefs(packs).catch(() => undefined);
+        const scoped = packs
+          .filter((x) => x.kind === "prompt")
+          .map((x) => ({ pack: x, scope: effectivePluginScope(x) }))
+          .filter(({ scope }) => scope === "global" || scope === `friend:${friendId}`);
         const prompts: typeof packPrompts = [];
-        for (const p of packs.filter((x) => x.kind === "prompt" && x.enabled)) {
-          const scopeOk = p.scope === "global" || p.scope === `friend:${friendId}`;
-          if (!scopeOk) continue;
+        for (const { pack: p, scope } of scoped.filter(({ pack }) => !pack.enabled)) {
           const entries = await pluginApi.promptEntries(p.id).catch(() => [] as Array<[string, string]>);
           for (const [label, text] of entries) {
-            prompts.push({ packName: p.name, scope: p.scope, label, text });
+            if (text.trim()) prompts.push({ id: p.id, packName: p.name, scope, label, text });
           }
         }
         setPackPrompts(prompts);
-        setPackList(packs.filter((x) => x.kind === "prompt" && x.enabled && (x.scope === "global" || x.scope === `friend:${friendId}`))
-          .map((x) => ({ id: x.id, name: x.name, scope: x.scope, entries: prompts.filter((e) => e.packName === x.name).length })));
+        const enabledScoped = scoped.filter(({ pack }) => pack.enabled);
+        const entryCounts = new Map<string, number>();
+        await Promise.all(enabledScoped.map(async ({ pack }) => {
+          const entries = await pluginApi.promptEntries(pack.id).catch(() => [] as Array<[string, string]>);
+          entryCounts.set(pack.id, entries.length);
+        }));
+        setPackList(enabledScoped
+          .map(({ pack: x, scope }) => ({ id: x.id, name: x.name, scope, entries: entryCounts.get(x.id) ?? 0 })));
       } catch {
         // 插件读取失败不阻塞聊天
       }
@@ -1312,10 +1353,17 @@ export function ChatPage({
   // ---- 草稿持久化（审计⑧：500ms 防抖） ----
   const persistDraft = useCallback(
     (text: string, quoteText: string | null) => {
+      // 芯片文本不进草稿（仅本次）：剥离每个已选芯片的一份插入文本
+      // （芯片追加在尾部，剥最后一次出现，不误伤用户先手打的同文）。
+      let draft = text;
+      for (const chipText of tempChipTextsRef.current.values()) {
+        const at = draft.lastIndexOf(chipText);
+        if (at >= 0) draft = draft.slice(0, at) + draft.slice(at + chipText.length);
+      }
       if (draftTimer.current) clearTimeout(draftTimer.current);
       draftTimer.current = setTimeout(() => {
         void socialApi
-          .conversationSetDraft(friendId, text.trim() ? text : null, quoteText)
+          .conversationSetDraft(friendId, draft.trim() ? draft : null, quoteText)
           .catch(() => undefined);
       }, 500);
     },
@@ -1432,7 +1480,8 @@ export function ChatPage({
     setBusy(true);
     if (clearInput) {
       setInput("");
-      setTempChips(new Set()); // 临时芯片仅本次：发出即清选
+      // 临时芯片仅本次：发送成功才清选；失败恢复输入时芯片仍选中，
+      // 草稿剥离口径不变（旧实现先清选，失败后芯片文本进草稿复活）。
     }
     if (clearInput) {
       setQuote(null);
@@ -1474,7 +1523,11 @@ export function ChatPage({
       // M9③：引用原消息 id/作者随发送传后端，落 meta.quoteId/quoteRole，
       // 跳转精确匹配、原消息删除后后端补 quoteDeleted 标记。
       await chatApi.send(friendId, text, quoteText ?? undefined, quoteTargetId, quoteTargetRole);
-      if (clearInput) void socialApi.conversationSetDraft(friendId, null, null).catch(() => undefined);
+      if (clearInput) {
+        setTempChips(new Set());
+        tempChipTextsRef.current.clear();
+        void socialApi.conversationSetDraft(friendId, null, null).catch(() => undefined);
+      }
     } catch (e) {
       // M5 修复轮 P1-34：失败回滚乐观气泡（旧：留幻影用户气泡）。
       const oid = optimisticIdRef.current;
@@ -2488,7 +2541,8 @@ export function ChatPage({
             )}
           </div>
           {/* 临时提示词芯片（定版开关态 .pack-chip-on）：点选插入输入框、再点移除，
-              发送后清选，仅本次；来源=已启用插件包条目 + 我的提示词包（停用也可临时用）。 */}
+              发送后清选，仅本次；来源=未启用的插件包条目 + 未启用的自建包
+              （已启用的每轮自动注入，不再给芯片防双份进 prompt）。 */}
           <button type="button" className="fold-header pressable" data-testid="chat-prompt-chips-toggle"
             aria-expanded={chipsOpen} onClick={() => setChipsOpen((v) => !v)}>
             临时提示词 · 仅本次{tempChips.size > 0 ? `（已选 ${tempChips.size}）` : ""}
@@ -2498,14 +2552,14 @@ export function ChatPage({
             <span className="prompt-chips__label">临时提示词 · 仅本次</span>
             {(() => {
               const chips = [
-                ...packPrompts.map((c) => ({ packName: c.packName, label: c.label, text: c.text, scope: c.scope })),
+                ...packPrompts.map((c) => ({ key: `plugin:${c.id}|${c.label}`, packName: c.packName, label: c.label, text: c.text, scope: c.scope })),
                 ...dbPacks
-                  .filter((pk) => pk.scope === "global" || pk.friendId === friendId)
-                  .map((pk) => ({ packName: pk.name, label: pk.name, text: pk.content, scope: pk.scope })),
+                  .filter((pk) => !pk.enabled && pk.content.trim() && (pk.scope === "global" || (pk.scope === "friend" && pk.friendId === friendId)))
+                  .map((pk) => ({ key: `db:${pk.id}`, packName: pk.name, label: pk.name, text: pk.content, scope: pk.scope })),
               ];
-              if (chips.length === 0) return <span className="prompt-chips__empty">未启用提示词包</span>;
+              if (chips.length === 0) return <span className="prompt-chips__empty">没有可临时插入的包（已启用的每轮自动注入）</span>;
               return chips.map((c, i) => {
-                const key = `${c.packName}|${c.label}|${c.text}`;
+                const key = c.key;
                 const on = tempChips.has(key);
                 return (
                   <button type="button" key={`${key}-${i}`}
@@ -2516,12 +2570,16 @@ export function ChatPage({
                     title={`${c.packName} · ${c.scope === "global" ? "全局" : "仅本朋友"}（点选临时插入，仅本次发送）`}
                     onClick={() => {
                       if (on) {
+                        tempChipTextsRef.current.delete(key);
                         setTempChips((prev) => { const next = new Set(prev); next.delete(key); return next; });
-                        setInputPersist(input.replace(c.text, ""));
+                        // 移除芯片追加的那一份（最后一次出现），不误伤手打同文
+                        const at = input.lastIndexOf(c.text);
+                        setInputPersist(at >= 0 ? input.slice(0, at) + input.slice(at + c.text.length) : input);
                         showToast(`已取消临时插入：${c.label}`);
                       } else {
+                        tempChipTextsRef.current.set(key, c.text);
                         setTempChips((prev) => new Set(prev).add(key));
-                        if (!input.includes(c.text)) setInputPersist(input + c.text);
+                        setInputPersist(input + c.text);
                         showToast(`已临时插入「${c.label}」，仅下一次发送生效`);
                       }
                     }}>
@@ -2675,7 +2733,7 @@ export function ChatPage({
                 <div className="chat-setting-links">
                   <button type="button" className="ghost-button pressable" data-testid="chat-setting-packs"
                     onClick={() => { setSettingsOpen(false); setPacksOpen(true); }}>
-                    提示词包（已启用 {packList.length} 个）
+                    提示词包（已启用 {packList.length + visibleDbPacks.filter((pk) => pk.enabled).length} 个）
                   </button>
                 </div>
               ) : null}
@@ -2917,17 +2975,21 @@ export function ChatPage({
         <Sheet onClose={() => setPacksOpen(false)} title={<>提示词包</>}>
             <p className="sheet__hint">
               启用的包每轮自动注入，占用计入上下文条（不占记忆的 {formatTokens(memoryBudget)}）；
-              表情面板底部的临时芯片只插入一次、仅本次。
+              未启用的包可用表情面板底部的临时芯片只插入一次、仅本次。
             </p>
-            {packList.length === 0 && dbPacks.length === 0 ? (
+            {packList.length === 0 && visibleDbPacks.length === 0 ? (
               <div className="chat-panel-empty" data-testid="packs-empty">
                 <p>还没有已启用的提示词包</p>
               </div>
             ) : (
               <ul className="usage-list" data-testid="packs-detail">
-                {dbPacks.map((pack) => (
+                {visibleDbPacks.map((pack, packIndex) => (
                   <li key={pack.id} data-testid="db-pack-item">
                     {pack.name} · {pack.scope === "global" ? "全局" : "仅本朋友"} · {pack.enabled ? "自动注入" : "已停用"}
+                    <button type="button" className="ghost-button pressable" data-testid="db-pack-up" disabled={packIndex === 0}
+                      aria-label={`上移提示词包 ${pack.name}`} onClick={() => moveDbPack(pack.id, -1)}>上移</button>
+                    <button type="button" className="ghost-button pressable" data-testid="db-pack-down" disabled={packIndex === visibleDbPacks.length - 1}
+                      aria-label={`下移提示词包 ${pack.name}`} onClick={() => moveDbPack(pack.id, 1)}>下移</button>
                     <button type="button" className="ghost-button pressable" data-testid="db-pack-toggle" disabled={packBusyId === pack.id}
                       onClick={() => { if (packBusyId) return; setPackBusyId(pack.id); void m9Api.promptPackSetEnabled(pack.id, !pack.enabled).then(reloadDbPacks).catch(() => showToast("提示词包切换没成功，再试一次")).finally(() => setPackBusyId(null)); }}>
                       {pack.enabled ? "停用" : "启用"}</button>
@@ -2980,7 +3042,7 @@ export function ChatPage({
                   }}>{packSaving ? "保存中…" : "保存并启用"}</button>
               </div>
             ) : null}
-            <p className="sheet__hint">启用 = 每轮自动注入（按生效范围）；停用即不注入。表情面板底部的临时芯片只插入一次、仅本次。插件包在插件中心管理。</p>
+            <p className="sheet__hint">启用 = 每轮自动注入（按生效范围）；停用即不注入，未启用的包可用表情面板底部的临时芯片只插入一次、仅本次。插件包在插件中心管理。</p>
             <div className="leave-actions">
               <button type="button" className="ghost-button pressable" onClick={() => setPacksOpen(false)}>关闭</button>
             </div>

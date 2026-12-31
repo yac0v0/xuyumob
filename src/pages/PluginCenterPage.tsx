@@ -31,6 +31,8 @@ import type { FriendListItem } from "../lib/api";
  *  cdn.xuyu.lxi.be 为死源（空回复，每次刷新白等超时）已移除。 */
 const REGISTRY_SOURCES = [
   "https://raw.githubusercontent.com/yac0v0/xuyumob/main/plugins-registry.json",
+  // 旧用户名 ya-chang 双信任降级源（改名后旧链接靠重定向，保留兜底）
+  "https://raw.githubusercontent.com/ya-chang/xuyumob/main/plugins-registry.json",
   "https://xuyu.lxi.be/plugins/registry.json",
 ];
 const CACHE_KEY = STORAGE_KEYS.pluginRegistryCache;
@@ -111,10 +113,8 @@ export function isOfficialAuthor(
   // 任意条目写 author=絮语官方 + 外链包不得挂官方徽标（展示防冒充）。
   try {
     const u = new URL(item.downloadUrl ?? "");
-    // 双信任：改名前旧包写的 /ya-chang/ 与新名 /yac0v0/ 同等认作官方域。
     return u.protocol === "https:"
-      && ((u.hostname === "github.com"
-          && (u.pathname.startsWith("/yac0v0/") || u.pathname.startsWith("/ya-chang/")))
+      && ((u.hostname === "github.com" && (u.pathname.startsWith("/yac0v0/") || u.pathname.startsWith("/ya-chang/")))
         || u.hostname === "xuyu.lxi.be");
   } catch {
     return false;

@@ -477,9 +477,30 @@ pub fn friend_save_full(
         return Err("世界书最多 200 条".to_string());
     }
     validate_friend_input(&input)?;
+    let is_new = input.id.as_deref().filter(|s| !s.is_empty()).is_none();
     let mut db = crate::state::lock_recover(&state.db);
     let now = now_ms();
     let id = save_friend_full(&mut db, &input, &entries, now)?;
+    drop(db);
+    state.log_event(
+        "INFO",
+        "import",
+        if is_new { "friend_created" } else { "friend_updated" },
+        &format!(
+            "friend={} personaMode={} personaChars={} lorebookCount={} tagCount={}",
+            id,
+            input.persona.mode,
+            input.persona.text.chars().count()
+                + input.persona.fields.personality.chars().count()
+                + input.persona.fields.background.chars().count()
+                + input.persona.fields.speaking.chars().count()
+                + input.persona.fields.relation.chars().count()
+                + input.persona.fields.bottom_line.chars().count(),
+            entries.len(),
+            input.tags.len(),
+        ),
+    );
+    let db = crate::state::lock_recover(&state.db);
     let full = get_friend_full(db.conn(), &id)
         .map_err(|e| e.to_string())?
         .ok_or("朋友保存后读取失败")?;
@@ -549,7 +570,7 @@ pub fn friend_set_group(state: State<'_, AppState>, friend_id: String, group_nam
 /// 角色卡 V2 解析（JSON / PNG，字节走 base64）。只解析不落库；
 /// 白名单字段，绝不携带 API Key / 模型服务信息。解析失败给明确原因。
 #[tauri::command]
-pub fn chara_parse(file_base64: String) -> Result<CharaCard, String> {
+pub fn chara_parse(state: State<'_, AppState>, file_base64: String) -> Result<CharaCard, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     if file_base64.len() > 30 * 1024 * 1024 {
         return Err("角色卡文件过大".to_string());
@@ -557,7 +578,34 @@ pub fn chara_parse(file_base64: String) -> Result<CharaCard, String> {
     let bytes = B64
         .decode(file_base64.trim())
         .map_err(|e| format!("文件读取失败：{e}"))?;
-    parse_chara_bytes(&bytes).map_err(|e| e.message())
+    // 导入日志只记形态与计数（来源/世界书条数/字段字数），不记人设正文与名字。
+    let result = parse_chara_bytes(&bytes).map_err(|e| e.message());
+    match &result {
+        Ok(card) => state.log_event(
+            "INFO",
+            "import",
+            "chara_parsed",
+            &format!(
+                "sourceKind={} bytes={} worldbookCount={} tagCount={} descriptionChars={} personalityChars={} scenarioChars={} greetingChars={} hasAvatar={}",
+                card.source_kind,
+                bytes.len(),
+                card.worldbook.len(),
+                card.tags.len(),
+                card.description.chars().count(),
+                card.personality.chars().count(),
+                card.scenario.chars().count(),
+                card.first_mes.chars().count(),
+                card.avatar.is_some(),
+            ),
+        ),
+        Err(e) => state.log_event(
+            "WARN",
+            "import",
+            "chara_parse_failed",
+            &format!("bytes={} error={e}", bytes.len()),
+        ),
+    }
+    result
 }
 
 /// 组装角色卡（导出与导出前扫描共用同一份将要写出的内容）。

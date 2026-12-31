@@ -203,7 +203,7 @@ pub fn provider_save(state: State<'_, AppState>, input: ProviderInput) -> Result
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "保存后读取失败".to_string())?;
     let status = key_status_of(&id).map_err(|e| e.to_string())?;
-    state.log("INFO", &format!("provider save id={} name={} key={}", id, saved.name, if status.exists { "set" } else { "none" }));
+    state.log_event("INFO", "provider", "saved", &format!("id={} key={} host={}", id, if status.exists { "set" } else { "none" }, saved.base_url.split("://").nth(1).unwrap_or(&saved.base_url).split(['/', '?', '#']).next().unwrap_or("")));
     Ok(to_view(&saved, status))
 }
 
@@ -229,7 +229,7 @@ pub fn provider_delete(state: State<'_, AppState>, id: String) -> Result<(), Str
     backend
         .delete(&key_ref_for(&id))
         .map_err(|e| format!("服务商已删除，但 API Key 清除失败：{e}"))?;
-    state.log("INFO", &format!("provider delete id={id}"));
+    state.log_event("INFO", "provider", "deleted", &format!("id={id}"));
     Ok(())
 }
 
@@ -300,7 +300,14 @@ async fn probe_for_provider(state: &State<'_, AppState>, id: &str) -> Result<Tes
     };
 
     match probe_guarded(base_url.clone(), key.clone(), allow_private_http).await {
-        Ok(probe) => Ok(TestResult {
+        Ok(probe) => {
+            state.log_event(
+                "INFO",
+                "network",
+                "provider_probe",
+                &format!("ok=true latencyMs={} models={}", probe.latency_ms, probe.models.len()),
+            );
+            Ok(TestResult {
             ok: true,
             latency_ms: probe.latency_ms,
             error_kind: None,
@@ -351,7 +358,7 @@ pub async fn provider_test(state: State<'_, AppState>, id: String) -> Result<Tes
     state.log(
         "INFO",
         &format!(
-            "provider test id={id} ok={} latency={}ms models={} err={}",
+            "[network] provider_test id={id} ok={} latencyMs={} models={} errorKind={}",
             result.ok,
             result.latency_ms,
             result.models.len(),
@@ -360,7 +367,7 @@ pub async fn provider_test(state: State<'_, AppState>, id: String) -> Result<Tes
     );
     if let Some(detail) = &result.error_detail {
         if !result.ok {
-            state.log("WARN", &format!("provider test id={id} detail={detail}"));
+            state.log_event("WARN", "network", "provider_test_failed", &format!("id={id} detail={detail}"));
         }
     }
     Ok(result)
@@ -424,13 +431,13 @@ pub async fn provider_fetch_models(
         Ok(probe) => {
             state.log(
                 "INFO",
-                &format!("provider fetch_models ok latency={}ms models={}", probe.latency_ms, probe.models.len()),
+                &format!("[network] fetch_models ok=true latencyMs={} models={}", probe.latency_ms, probe.models.len()),
             );
             Ok(probe.models)
         }
         Err(e) => {
             let (kind, msg) = classify_msg(&e);
-            state.log("WARN", &format!("provider fetch_models failed kind={kind} detail={}", e.detail()));
+            state.log_event("WARN", "network", "fetch_models_failed", &format!("errorKind={kind} detail={}", e.detail()));
             Err(msg)
         }
     }
@@ -445,18 +452,26 @@ pub async fn provider_probe(
     allow_private_http: bool,
 ) -> Result<TestResult, String> {
     match probe_guarded(base_url.clone(), api_key.clone(), allow_private_http).await {
-        Ok(probe) => Ok(TestResult {
+        Ok(probe) => {
+            state.log_event(
+                "INFO",
+                "network",
+                "provider_probe",
+                &format!("ok=true latencyMs={} models={}", probe.latency_ms, probe.models.len()),
+            );
+            Ok(TestResult {
             ok: true,
             latency_ms: probe.latency_ms,
             error_kind: None,
             error_detail: None,
             models: probe.models,
-        }),
+            })
+        }
         Err(e) => {
             let (kind, msg) = classify_msg(&e);
             state.log(
                 "WARN",
-                &format!("provider probe failed kind={kind} detail={}", e.detail()),
+                &format!("[network] provider_probe_failed errorKind={kind} detail={}", e.detail()),
             );
             Ok(TestResult {
                 ok: false,

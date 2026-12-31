@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "main 窗口唯一能力：core 最小集 5 条（exit/返回监听/事件监听，不用 core:default 九组默认集）+ AppManifest 自有命令白名单 128 条；keystore_*/log_line 前端零调用显式 deny；无 remote、无其他窗口。本文件由 scripts/check-command-acl.py --write 生成，勿手改。",
+  "description": "main 窗口唯一能力：core 最小集 5 条（exit/返回监听/事件监听，不用 core:default 九组默认集）+ AppManifest 自有命令白名单 130 条；keystore_* 前端零调用显式 deny；log_line/log_export 为中央日志器落盘与导出；无 remote、无其他窗口。本文件由 scripts/check-command-acl.py --write 生成，勿手改。",
   "windows": [
     "main"
   ],
@@ -13,7 +13,9 @@
     "core:event:allow-unlisten",
     "allow-app-info",
     "allow-db-status",
+    "allow-log-line",
     "allow-log-tail",
+    "allow-log-export",
     "allow-system-insets",
     "allow-system-set-appearance",
     "allow-theme-bg-save",
@@ -141,7 +143,6 @@
     "allow-friend-pack-import-upload",
     "deny-keystore-store",
     "deny-keystore-get",
-    "deny-keystore-delete",
-    "deny-log-line"
+    "deny-keystore-delete"
   ]
 }

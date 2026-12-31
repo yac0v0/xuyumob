@@ -33,6 +33,21 @@ const apiMock = vi.hoisted(() => ({
   settingGet: vi.fn().mockResolvedValue(null),
 }));
 
+const m9ApiMock = vi.hoisted(() => ({
+  promptPackList: vi.fn().mockResolvedValue([]),
+  promptPackSave: vi.fn().mockResolvedValue("p1"),
+  promptPackDelete: vi.fn().mockResolvedValue(true),
+  promptPackReorder: vi.fn().mockResolvedValue(undefined),
+  promptPackSetEnabled: vi.fn().mockResolvedValue(true),
+  contextUsage: vi.fn().mockResolvedValue({ personaTokens: 300, memoryTokens: 120, historyTokens: 800, promptPackTokens: 0, thinkingTokens: 60, totalTokens: 1280, contextWindow: 128000, fromLastRound: false }),
+  memoryStats: vi.fn().mockResolvedValue({ anchorCount: 2, activeCount: 3, ephemeralCount: 1, summaryCount: 1, lastInjectTokens: 120 }),
+  memoryEntries: vi.fn().mockResolvedValue([]),
+  memoryAnchorAdd: vi.fn().mockResolvedValue("m1"),
+  memoryAnchorDelete: vi.fn().mockResolvedValue(true),
+  memoryAnchorClear: vi.fn().mockResolvedValue(0),
+  sendAttachment: vi.fn().mockResolvedValue({ id: "x1" }),
+}));
+
 const pluginApiMock = vi.hoisted(() => ({
   list: vi.fn().mockResolvedValue([]),
   promptEntries: vi.fn().mockResolvedValue([]),
@@ -82,20 +97,7 @@ vi.mock("../lib/api", () => ({
     const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
     return Number.isFinite(n) ? Math.min(100, Math.max(5, n)) : 15;
   },
-  m9Api: {
-    promptPackList: vi.fn().mockResolvedValue([]),
-    promptPackSave: vi.fn().mockResolvedValue("p1"),
-    promptPackDelete: vi.fn().mockResolvedValue(true),
-    promptPackReorder: vi.fn().mockResolvedValue(undefined),
-    promptPackSetEnabled: vi.fn().mockResolvedValue(true),
-    contextUsage: vi.fn().mockResolvedValue({ personaTokens: 300, memoryTokens: 120, historyTokens: 800, thinkingTokens: 60, totalTokens: 1280, contextWindow: 128000 }),
-    memoryStats: vi.fn().mockResolvedValue({ anchorCount: 2, activeCount: 3, ephemeralCount: 1, summaryCount: 1, lastInjectTokens: 120 }),
-    memoryEntries: vi.fn().mockResolvedValue([]),
-    memoryAnchorAdd: vi.fn().mockResolvedValue("m1"),
-    memoryAnchorDelete: vi.fn().mockResolvedValue(true),
-    memoryAnchorClear: vi.fn().mockResolvedValue(0),
-    sendAttachment: vi.fn().mockResolvedValue({ id: "x1" }),
-  },
+  m9Api: m9ApiMock,
   api: apiMock,
 }));
 
@@ -772,11 +774,12 @@ describe("批次A定版：存量名片渲染/重发仅自己/日分隔/附件去
     expect(screen.queryByTestId("chat-daysep-t2")).toBeNull();
   });
 
-  it("临时提示词芯片开关态：点选插入+aria-pressed，再点移除", async () => {
+  it("临时提示词芯片开关态：未启用包点选插入+aria-pressed，再点移除；芯片文本不进草稿", async () => {
     pluginApiMock.list.mockResolvedValue([
-      { id: "pk1", name: "语气包", kind: "prompt", enabled: true, scope: "global" },
+      { id: "pk1", name: "语气包", kind: "prompt", enabled: false, scope: "global" },
     ]);
     pluginApiMock.promptEntries.mockResolvedValue([["温柔一点", "（请温柔一点）"]]);
+    m9ApiMock.promptPackList.mockResolvedValue([]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("chat-input");
     fireEvent.click(screen.getByTestId("chat-emoji"));
@@ -786,9 +789,69 @@ describe("批次A定版：存量名片渲染/重发仅自己/日分隔/附件去
     fireEvent.click(chip);
     expect(chip.getAttribute("aria-pressed")).toBe("true");
     expect((screen.getByTestId("chat-input") as HTMLTextAreaElement).value).toContain("请温柔一点");
+    // 草稿防抖 500ms 后落库的文本不得含芯片（仅本次，防下次进页复活）
+    await waitFor(() => expect(socialApiMock.conversationSetDraft).toHaveBeenCalled(), { timeout: 2000 });
+    const draftArgs = socialApiMock.conversationSetDraft.mock.calls.at(-1) as unknown[];
+    expect(String(draftArgs[1] ?? "")).not.toContain("请温柔一点");
     fireEvent.click(chip);
     expect(chip.getAttribute("aria-pressed")).toBe("false");
     expect((screen.getByTestId("chat-input") as HTMLTextAreaElement).value).not.toContain("请温柔一点");
+  });
+
+  it("hybrid：已启用包每轮自动注入，不再给临时芯片（防双份进 prompt）", async () => {
+    pluginApiMock.list.mockResolvedValue([
+      { id: "pk1", name: "语气包", kind: "prompt", enabled: true, scope: "global" },
+    ]);
+    pluginApiMock.promptEntries.mockResolvedValue([["温柔一点", "（请温柔一点）"]]);
+    m9ApiMock.promptPackList.mockResolvedValue([
+      { id: "db1", name: "自建启用包", content: "自建内容", scope: "global", friendId: null, enabled: true, orderIndex: 0 },
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.click(screen.getByTestId("chat-emoji"));
+    fireEvent.click(await screen.findByTestId("chat-prompt-chips-toggle"));
+    const chips = await screen.findByTestId("chat-prompt-chips");
+    await waitFor(() => expect(chips.textContent).toContain("没有可临时插入的包"));
+    expect(screen.queryByTestId("prompt-chip-0")).toBeNull();
+  });
+
+  it("插件包生效范围以覆盖为准：manifest 全局但覆盖仅他朋友，芯片不在本朋友出现", async () => {
+    localStorage.setItem("xuyu.plugin.scope.pk1", "friend:f2");
+    pluginApiMock.list.mockResolvedValue([
+      { id: "pk1", name: "语气包", kind: "prompt", enabled: false, scope: "global", manifest: { scope: "global" } },
+    ]);
+    pluginApiMock.promptEntries.mockResolvedValue([["温柔一点", "（请温柔一点）"]]);
+    m9ApiMock.promptPackList.mockResolvedValue([]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.click(screen.getByTestId("chat-emoji"));
+    fireEvent.click(await screen.findByTestId("chat-prompt-chips-toggle"));
+    const chips = await screen.findByTestId("chat-prompt-chips");
+    await waitFor(() => expect(chips.textContent).toContain("没有可临时插入的包"));
+    expect(screen.queryByTestId("prompt-chip-0")).toBeNull();
+  });
+
+  it("提示词包抽屉：只列本朋友可见自建包（他朋友专属不串现），上移走全量排序落库", async () => {
+    pluginApiMock.list.mockResolvedValue([]);
+    m9ApiMock.promptPackList.mockResolvedValue([
+      { id: "db-a", name: "包甲", content: "甲", scope: "global", friendId: null, enabled: true, orderIndex: 0 },
+      { id: "db-other", name: "他人专属包", content: "乙", scope: "friend", friendId: "f2", enabled: true, orderIndex: 1 },
+      { id: "db-b", name: "包丙", content: "丙", scope: "friend", friendId: "f1", enabled: false, orderIndex: 2 },
+    ]);
+    m9ApiMock.promptPackReorder.mockResolvedValue(undefined);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-settings-advanced-toggle"));
+    fireEvent.click(await screen.findByTestId("chat-setting-packs"));
+    const detail = await screen.findByTestId("packs-detail");
+    expect(detail.textContent).toContain("包甲");
+    expect(detail.textContent).toContain("包丙");
+    expect(detail.textContent).not.toContain("他人专属包");
+    const ups = screen.getAllByTestId("db-pack-up");
+    expect(ups[0]).toBeDisabled();
+    fireEvent.click(ups[1]); // 包丙上移：与包甲在全量表交换，他人专属位置不动
+    await waitFor(() => expect(m9ApiMock.promptPackReorder).toHaveBeenCalledWith(["db-b", "db-other", "db-a"]));
   });
 });
 

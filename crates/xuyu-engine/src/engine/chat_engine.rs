@@ -89,6 +89,8 @@ pub struct SendParams {
     pub allow_private_http: bool,
     pub quote_content: Option<String>,
     pub user_name: Option<String>,
+    /// 朋友名（{{char}} 变量替换用，壳层填 friend.name）。
+    pub friend_name: Option<String>,
     /// 单轮回复上限：None = 未设/不限制，请求体不传 max_tokens；Some(n) 原样传，不钳制。
     pub max_tokens: Option<u64>,
     /// V4：chat.summary_mode（local | llm）。
@@ -192,6 +194,7 @@ impl SendParams {
                 .unwrap_or(false),
             quote_content: optional_string(params, "quoteContent"),
             user_name: optional_string(params, "userName"),
+            friend_name: optional_string(params, "friendName"),
             max_tokens,
             summary_mode,
             humanize: false,
@@ -259,6 +262,9 @@ pub struct ContextEstimate {
     /// 角色人设段 + 提示词包自动注入块（占用口径不变：包仍计入人设层，
     /// 壳层另以 promptPackTokens 单列子集；组装位置已移出人设段之后）
     pub persona_tokens: usize,
+    /// 提示词包自动注入块（persona_tokens 的子集，不重复计入 total）：
+    /// 随本轮真实组装记录，壳层占用明细不得拿当前启停状态冒充上轮子集。
+    pub prompt_pack_tokens: usize,
     /// 人设约束段（关系阶段/人设强度 + 休息困倦指令）
     pub persona_constraint_tokens: usize,
     /// 当前时间段
@@ -287,6 +293,20 @@ pub struct ContextEstimate {
     pub estimated: bool,
 }
 
+/// 本轮组装日志统计（只含计数/估算，不含人设/记忆正文）：壳层生成结束后
+/// 取走写结构化日志（[chat] prompt_assembled / [memory] recall）。
+#[derive(Debug, Clone)]
+pub struct PromptLogStats {
+    pub estimate: ContextEstimate,
+    pub anchor_count: usize,
+    pub relevant_count: usize,
+    pub summary_count: usize,
+    pub injected_tokens: usize,
+    pub memory_inject: bool,
+    /// disabled=注入关 / matched=有相关记忆 / anchors_only / summary_only / no_match
+    pub match_status: &'static str,
+}
+
 pub struct ChatEngine {
     pub memory: Arc<Memory>,
     pub emotion: Arc<Emotion>,
@@ -297,6 +317,8 @@ pub struct ChatEngine {
     last_inject_tokens: Mutex<HashMap<String, usize>>,
     /// 本轮上下文占用估算（按朋友）：与组装同源，壳层取走展示占用条。
     last_context_estimate: Mutex<HashMap<String, ContextEstimate>>,
+    /// 本轮组装日志统计（按朋友），壳层取走写日志，口径同 last_inject_tokens。
+    last_prompt_log_stats: Mutex<HashMap<String, PromptLogStats>>,
 }
 
 impl ChatEngine {
@@ -307,6 +329,7 @@ impl ChatEngine {
             recent_replies: Mutex::new(HashMap::new()),
             last_inject_tokens: Mutex::new(HashMap::new()),
             last_context_estimate: Mutex::new(HashMap::new()),
+            last_prompt_log_stats: Mutex::new(HashMap::new()),
         }
     }
 
@@ -321,6 +344,9 @@ impl ChatEngine {
             m.remove(id);
         }
         if let Ok(mut m) = self.last_context_estimate.lock() {
+            m.remove(id);
+        }
+        if let Ok(mut m) = self.last_prompt_log_stats.lock() {
             m.remove(id);
         }
     }
@@ -338,6 +364,9 @@ impl ChatEngine {
         if let Ok(mut m) = self.last_context_estimate.lock() {
             m.clear();
         }
+        if let Ok(mut m) = self.last_prompt_log_stats.lock() {
+            m.clear();
+        }
     }
 
     /// 取走某朋友最近一轮的真实记忆注入量（取后清除，防下一轮未组 prompt 时
@@ -352,6 +381,14 @@ impl ChatEngine {
     /// 取走某朋友最近一轮的上下文占用估算（取后清除，口径同上）。
     /// 估算与真实组装同源（含系统规则/时间/世界书/情绪/引用等全部段），
     /// estimated 恒 true，展示时必须标注估算、不得冒充真实 usage。
+    /// 取走某朋友最近一轮的组装日志统计（取后清除，防旧值冒充本轮）。
+    pub fn take_last_prompt_log_stats(&self, friend_id: &str) -> Option<PromptLogStats> {
+        self.last_prompt_log_stats
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(friend_id))
+    }
+
     pub fn take_last_context_estimate(&self, friend_id: &str) -> Option<ContextEstimate> {
         self.last_context_estimate
             .lock()
@@ -616,6 +653,42 @@ fn est_tokens(text: &str) -> usize {
     } else {
         n
     }
+}
+
+/// 提示词变量 {{char}}/{{user}}/{{time}}（与桌面 promptVars 同口径：大小写不敏感、
+/// 允许空格、未知变量原样保留）。time=None 时不替换 {{time}}（稳定段抽行用）。
+pub fn render_prompt_vars(text: &str, char_name: &str, user_name: &str, time: Option<&str>) -> String {
+    if !text.contains("{{") { return text.to_string(); }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(end_rel) = rest[start + 2..].find("}}") else { break };
+        let key = rest[start + 2..start + 2 + end_rel].trim().to_ascii_lowercase();
+        let replacement = match key.as_str() {
+            "char" => Some(char_name),
+            "user" => Some(user_name),
+            "time" => time,
+            _ => None,
+        };
+        match replacement {
+            Some(value) => {
+                out.push_str(&rest[..start]);
+                out.push_str(value);
+                rest = &rest[start + 2 + end_rel + 2..];
+            }
+            None => {
+                out.push_str(&rest[..start + 2 + end_rel + 2]);
+                rest = &rest[start + 2 + end_rel + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn contains_time_var(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("{{time}}") || lower.contains("{{ time }}")
 }
 
 impl ChatEngine {
@@ -936,6 +1009,32 @@ impl ChatEngine {
             ));
         }
 
+        // 提示词变量替换：{{char}}/{{user}} 稳定（名字不变字节不变）可进稳定段；
+        // 含 {{time}} 的行从稳定段抽出、渲染后进易变段，避免时间断裂稳定前缀。
+        {
+            let char_name: String = params.friend_name.as_deref().unwrap_or_default()
+                .split_whitespace().collect::<Vec<_>>().join(" ").chars().take(64).collect();
+            let user_label = if nick.is_empty() { "你".to_string() } else { nick.clone() };
+            let time_label = chrono::Local::now().format("%Y-%m-%d %H时").to_string();
+            let is_stable = |part: Part| matches!(part, Part::SystemRules | Part::Persona | Part::UserName | Part::Anchors | Part::PromptPack | Part::LorebookConstant);
+            let mut moved: Vec<String> = Vec::new();
+            for (part, text) in parts.iter_mut() {
+                if is_stable(*part) && contains_time_var(text) {
+                    let mut kept: Vec<&str> = Vec::new();
+                    for line in text.lines() {
+                        if contains_time_var(line) { moved.push(line.to_string()); } else { kept.push(line); }
+                    }
+                    *text = kept.join("\n");
+                }
+                let time = if is_stable(*part) { None } else { Some(time_label.as_str()) };
+                *text = render_prompt_vars(text, &char_name, &user_label, time);
+            }
+            if !moved.is_empty() {
+                let rendered = render_prompt_vars(&moved.join("\n"), &char_name, &user_label, Some(&time_label));
+                parts.push((Part::Time, format!("\n## 时间相关设定\n{}", rendered)));
+            }
+        }
+
         // 上下文占用估算：与组装同源逐段计，历史/本条按 build_messages 口径。
         let mut estimate = ContextEstimate {
             estimated: true,
@@ -950,7 +1049,11 @@ impl ChatEngine {
                 Part::SystemRules => estimate.system_rules_tokens += tokens,
                 // 提示词包占用口径不变：仍计入人设层（壳层 promptPackTokens
                 // 单列子集），只是组装位置移出人设段之后。
-                Part::Persona | Part::PromptPack => estimate.persona_tokens += tokens,
+                Part::Persona => estimate.persona_tokens += tokens,
+                Part::PromptPack => {
+                    estimate.persona_tokens += tokens;
+                    estimate.prompt_pack_tokens += tokens;
+                }
                 Part::Time => estimate.time_tokens += tokens,
                 Part::PersonaConstraint => estimate.persona_constraint_tokens += tokens,
                 Part::UserName => estimate.user_name_tokens += tokens,
@@ -984,6 +1087,33 @@ impl ChatEngine {
             + estimate.emotion_tokens
             + estimate.history_tokens
             + estimate.current_tokens;
+        // 日志统计与估算同源记录：只计数不记正文，match_status 明示本轮
+        // 记忆召回结果（相关记忆命中/仅锚点/仅摘要/无命中/注入关）。
+        let match_status = if !params.memory_inject {
+            "disabled"
+        } else if !relevant.is_empty() {
+            "matched"
+        } else if !context.core_anchors.is_empty() {
+            "anchors_only"
+        } else if !context.summaries.is_empty() {
+            "summary_only"
+        } else {
+            "no_match"
+        };
+        if let Ok(mut map) = self.last_prompt_log_stats.lock() {
+            map.insert(
+                params.friend_id.clone(),
+                PromptLogStats {
+                    estimate: estimate.clone(),
+                    anchor_count: context.core_anchors.len(),
+                    relevant_count: relevant.len(),
+                    summary_count: context.summaries.len(),
+                    injected_tokens,
+                    memory_inject: params.memory_inject,
+                    match_status,
+                },
+            );
+        }
         if let Ok(mut map) = self.last_context_estimate.lock() {
             map.insert(params.friend_id.clone(), estimate);
         }
@@ -1026,7 +1156,12 @@ impl ChatEngine {
             let content = message.get("content").cloned().unwrap_or_else(|| json!(""));
             // M5 修复轮 P1-13：上下文净化——data URL（表情/图片 base64 整串）替换为占位。
             let text = match content.as_str() {
-                Some(t) => sanitize_prompt_text(t),
+                Some(t) => render_prompt_vars(
+                    &sanitize_prompt_text(t),
+                    params.friend_name.as_deref().unwrap_or_default().trim(),
+                    params.user_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("你"),
+                    Some(&chrono::Local::now().format("%Y-%m-%d %H时").to_string()),
+                ),
                 None => continue,
             };
             if text.trim().is_empty() {
@@ -1469,6 +1604,7 @@ mod tests {
             allow_private_http: true,
             quote_content: None,
             user_name: None,
+            friend_name: None,
             max_tokens: None,
             summary_mode: "local".to_string(),
             humanize: false,
@@ -1478,6 +1614,21 @@ mod tests {
             sampling_overrides: None,
             reasoning_effort: None,
         }
+    }
+
+    #[test]
+    fn prompt_vars_char_user_stable_time_volatile() {
+        let engine = engine();
+        let mut params = base_params();
+        params.friend_name = Some("小雨".to_string());
+        params.user_name = Some("阿明".to_string());
+        params.persona = Some("我是{{char}}，{{ user }}是我的朋友。\n现在是{{time}}，按这个时间说话。\n未知{{mood}}保留。".to_string());
+        let (stable, volatile) = engine.build_prompt_parts(&params, "", "neutral");
+        assert!(stable.contains("我是小雨，阿明是我的朋友"), "stable={stable}");
+        assert!(!stable.contains("{{time}}") && !stable.contains("现在是"), "time 行须抽出稳定段: {stable}");
+        assert!(volatile.contains("现在是20") && volatile.contains("时，按这个时间说话"), "volatile={volatile}");
+        assert!(stable.contains("{{mood}}"), "未知变量原样保留");
+        assert_eq!(render_prompt_vars("{{char}}和{{user}}", "小雨", "你", None), "小雨和你");
     }
 
     #[test]
@@ -1719,6 +1870,38 @@ mod tests {
         // 人设不被冲淡：昵称段与提示词包标题均明示以人设为准。
         assert!(prompt.contains("以人设为准，昵称仅补充"));
         assert!(prompt.contains("不得覆盖角色人设"));
+    }
+
+    #[test]
+    fn prompt_pack_tokens_subset_of_persona_not_double_counted() {
+        let engine = engine();
+        let mut params = base_params();
+        params.prompt_pack_block =
+            Some("=== 提示词包（自动注入） ===\n【包A】多用短句，少用感叹号。".to_string());
+        let _ = engine.build_system_prompt(&params, "", "neutral");
+        let est = engine.take_last_context_estimate("f1").expect("estimate");
+        assert!(est.prompt_pack_tokens > 0, "包子集应单独记录");
+        assert!(
+            est.prompt_pack_tokens <= est.persona_tokens,
+            "子集 {} 应含在人设层 {} 内",
+            est.prompt_pack_tokens,
+            est.persona_tokens
+        );
+        // total 只计一次：分段求和（persona 已含包）与 total 对账。
+        let sum = est.system_rules_tokens
+            + est.persona_tokens
+            + est.persona_constraint_tokens
+            + est.time_tokens
+            + est.user_name_tokens
+            + est.quote_tokens
+            + est.lorebook_tokens
+            + est.anchor_tokens
+            + est.memory_tokens
+            + est.summary_tokens
+            + est.emotion_tokens
+            + est.history_tokens
+            + est.current_tokens;
+        assert_eq!(sum, est.total_tokens, "包子集不得重复计入 total");
     }
 
     #[test]

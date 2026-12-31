@@ -9,6 +9,7 @@ import { Icon } from "../components/Icon";
 import { ImageCropper } from "../components/ImageCropper";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PageHeader } from "../components/ShellParts";
+import { effectivePluginScope, loadPluginPrefs } from "../components/PluginSlot";
 import {
   MEMORY_TOKEN_BUDGET_DEFAULT,
   SETTING_KEYS,
@@ -264,9 +265,12 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     void (async () => {
       try {
         const packs = await pluginApi.list();
+        // 生效范围与后端注入同口径：settings 覆盖优先于 manifest.scope
+        // （旧实现只认 manifest，改过范围的包在此页缺席/串现，无法排序）。
+        await loadPluginPrefs(packs).catch(() => undefined);
         setPackList(
           packs
-            .filter((p) => p.enabled && (p.scope === "global" || p.scope === `friend:${friendId}`))
+            .filter((p) => p.enabled && ["global", `friend:${friendId}`].includes(effectivePluginScope(p)))
             .map((p) => ({ id: p.id, name: p.name })),
         );
       } catch {
@@ -313,6 +317,29 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     next[index] = next[j];
     next[j] = tmp;
     setP({ promptPacks: next });
+  };
+
+  // 自建包注入顺序（order_index）：与可见邻居在全量表里交换位置后整表
+  // 落库，他朋友专属包相对序不扰动（后端 reorder/API 早在、无入口）。
+  const moveDbPack = async (index: number, delta: number) => {
+    const j = index + delta;
+    if (j < 0 || j >= dbPacks.length) return;
+    const a = dbPacks[index];
+    const b = dbPacks[j];
+    const nextVisible = [...dbPacks];
+    [nextVisible[index], nextVisible[j]] = [nextVisible[j], nextVisible[index]];
+    setDbPacks(nextVisible);
+    try {
+      const all = await m9Api.promptPackList();
+      const ia = all.findIndex((x) => x.id === a.id);
+      const ib = all.findIndex((x) => x.id === b.id);
+      if (ia < 0 || ib < 0) throw new Error("pack gone");
+      [all[ia], all[ib]] = [all[ib], all[ia]];
+      await m9Api.promptPackReorder(all.map((x) => x.id));
+    } catch {
+      setEditToast("排序没成功，已还原");
+      reloadDbPacks();
+    }
   };
 
   const setSampling = (patch: Partial<SamplingInput>) =>
@@ -848,7 +875,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 <div className="field__label" data-testid="p07-pack-count">
                   提示词包（已启用 {enabledPackCount} 个，含自建 {dbPacks.filter((p) => p.enabled).length} 个）
                 </div>
-                <p className="hint-line">启用的包每轮自动注入，占用计入上下文条；临时芯片只插入一次。插件包可调生效顺序，自建包可直接编辑。</p>
+                <p className="hint-line">启用的包每轮自动注入，占用计入上下文条；未启用的包可用临时芯片只插入一次。插件包与自建包都可调生效顺序（自建包排在插件包之后按此序注入），自建包可直接编辑。</p>
                 {packOrder.map((pid, i) => (
                   <div key={pid} className="prompt-order-row">
                     <span>{packList.find((x) => x.id === pid)?.name ?? pid}（插件）</span>
@@ -872,7 +899,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     </button>
                   </div>
                 ))}
-                {dbPacks.map((p) => (
+                {dbPacks.map((p, packIndex) => (
                   <div key={p.id} className="prompt-order-row" data-testid={`p07-pack-row-${p.id}`}>
                     <span>
                       {p.name}
@@ -898,6 +925,26 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                         }}
                       />
                     </label>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={packIndex === 0}
+                      aria-label={`上移自建提示词包 ${p.name}`}
+                      data-testid={`p07-pack-up-${p.id}`}
+                      onClick={() => void moveDbPack(packIndex, -1)}
+                    >
+                      上移
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={packIndex === dbPacks.length - 1}
+                      aria-label={`下移自建提示词包 ${p.name}`}
+                      data-testid={`p07-pack-down-${p.id}`}
+                      onClick={() => void moveDbPack(packIndex, 1)}
+                    >
+                      下移
+                    </button>
                     <button
                       type="button"
                       className="ghost-button"
@@ -1315,7 +1362,7 @@ setSampling({ temperature: 0.8, maxReplyTokens: 1024, carryTurns: 15 })
                 仅当前朋友
               </button>
             </div>
-            <span className="hint-line">启用的包每轮自动注入并计入上下文条；表情面板芯片只临时插入一次。</span>
+            <span className="hint-line">启用的包每轮自动注入并计入上下文条；未启用的包可用表情面板芯片只临时插入一次。</span>
           </div>
           <label className="switch-row">
             <span>启用（每轮自动注入）</span>

@@ -453,8 +453,8 @@ pub struct ContextUsageView {
 
 /// 引擎 ContextEstimate 分段 → 三层映射：系统侧各段（系统规则/人设/约束/时间/
 /// 名字/引用/世界书/情绪）归人设层；锚点+相关记忆归记忆层（三层预算口径）；
-/// 历史+本条+滚动摘要归历史层。返回 (人设, 记忆, 历史, 合计)。
-fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64) {
+/// 历史+本条+滚动摘要归历史层。返回 (人设, 记忆, 历史, 合计, 提示词包子集)。
+fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64, i64) {
     let persona = get("systemRulesTokens")
         + get("personaTokens")
         + get("personaConstraintTokens")
@@ -465,7 +465,16 @@ fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64) {
         + get("emotionTokens");
     let memory = get("anchorTokens") + get("memoryTokens");
     let history = get("historyTokens") + get("currentTokens") + get("summaryTokens");
-    (persona, memory, history, persona + memory + history)
+    // 提示词包子集随上轮真实组装走（personaTokens 的子集）；旧落库估算无此
+    // 字段时为 0（未知不冒充），不得拿当前启停状态的子集套上轮人设层。
+    let prompt_pack = get("promptPackTokens").clamp(0, persona);
+    (
+        persona,
+        memory,
+        history,
+        persona + memory + history,
+        prompt_pack,
+    )
 }
 
 /// M9⑤：分层用量视图（聊天页上下文占用条「后端返回」数据源）。
@@ -538,6 +547,7 @@ pub fn context_usage_view(
             Some(estimate_layers(|k| match k {
                 "systemRulesTokens" => est.system_rules_tokens as i64,
                 "personaTokens" => est.persona_tokens as i64,
+                "promptPackTokens" => est.prompt_pack_tokens as i64,
                 "personaConstraintTokens" => est.persona_constraint_tokens as i64,
                 "timeTokens" => est.time_tokens as i64,
                 "userNameTokens" => est.user_name_tokens as i64,
@@ -557,15 +567,17 @@ pub fn context_usage_view(
             .flatten()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .map(|v| estimate_layers(|k| v.get(k).and_then(Value::as_i64).unwrap_or(0).max(0)))
-            .filter(|(_, _, _, total)| *total > 0),
+            .filter(|(_, _, _, total, _)| *total > 0),
     };
-    if let Some((persona_tokens, memory_tokens, history_tokens, total_tokens)) = last_round {
+    if let Some((persona_tokens, memory_tokens, history_tokens, total_tokens, last_pack_tokens)) =
+        last_round
+    {
         return Ok(ContextUsageView {
             persona_tokens,
             memory_tokens,
             history_tokens,
-            // 提示词包块占用计入引擎人设层（组装位置在稳定段之后）；静态包占用作子集明示，钳到人设层内。
-            prompt_pack_tokens: prompt_pack_tokens.min(persona_tokens),
+            // 子集与人设层同为上轮真实组装口径（启停切换后不串当前状态）。
+            prompt_pack_tokens: last_pack_tokens,
             thinking_tokens,
             total_tokens,
             context_window,
@@ -1016,6 +1028,7 @@ fn prepare(
                     })
                     .filter(|n| !n.is_empty())
             }),
+        friend_name: Some(friend.name.clone()),
         max_tokens,
         summary_mode,
         humanize,
@@ -1350,6 +1363,7 @@ pub fn chat_send(
     ) {
         Ok(p) => p,
         Err(e) => {
+            state.log_event("WARN", "chat", "send_blocked", &format!("friend={friend_id} error={e}"));
             release_slot(state.inner(), &friend_id);
             return Err(e);
         }
@@ -1436,6 +1450,7 @@ pub fn chat_retry(
     let (user_message_id, content, quote, quote_id, quote_author) = match retry_target {
         Ok(v) => v,
         Err(e) => {
+            state.log_event("WARN", "chat", "send_blocked", &format!("friend={friend_id} error={e}"));
             release_slot(state.inner(), &friend_id);
             return Err(e);
         }
@@ -1453,6 +1468,7 @@ pub fn chat_retry(
     ) {
         Ok(p) => p,
         Err(e) => {
+            state.log_event("WARN", "chat", "send_blocked", &format!("friend={friend_id} error={e}"));
             release_slot(state.inner(), &friend_id);
             return Err(e);
         }
@@ -1548,6 +1564,31 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
     let friend_id = prepared.params.friend_id.clone();
     let model_name = prepared.model_name.clone();
     let conversation_id = prepared.conversation_id.clone();
+    // 结构化日志：只记指标（模型/思考档/历史条数/本条字数/预算），不记正文与人设。
+    state.log_event(
+        "INFO",
+        "chat",
+        "generation_started",
+        &format!(
+            "friend={} provider={} model={} thinking={} historyCount={} contentChars={} memoryInject={} memoryBudget={} summaryBudget={} maxTokens={}",
+            friend_id,
+            prepared.provider_id,
+            model_name,
+            prepared.params.reasoning_effort.as_deref().unwrap_or("none"),
+            prepared.params.history.len(),
+            prepared.params.content.chars().count(),
+            prepared.params.memory_inject,
+            prepared.params.memory_token_budget,
+            prepared.params.summary_token_budget,
+            prepared
+                .params
+                .max_tokens
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "none".to_string()),
+        ),
+    );
+    let log_dir = state.log_dir.clone();
+    let started_at = std::time::Instant::now();
 
     let (tx, mut rx) = stream_channel();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -1624,6 +1665,21 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
             if event.usage.is_some() {
                 usage = event.usage.clone();
             }
+            if let Some(retry) = &event.retry {
+                let _ = crate::state::append_log(
+                    &log_dir,
+                    "WARN",
+                    &format!(
+                        "[network] retry friend={} attempt={} maxAttempts={} delayMs={} reason={} elapsedMs={}",
+                        friend2,
+                        retry.attempt,
+                        retry.max_attempts,
+                        retry.delay_ms,
+                        retry.reason,
+                        started_at.elapsed().as_millis(),
+                    ),
+                );
+            }
             let payload = json!({
                 "friendId": friend2,
                 "chunkId": event.chunk_id,
@@ -1638,6 +1694,48 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
                 "retry": event.retry,
             });
             let _ = app2.emit("chat://stream", payload);
+        }
+
+        // 组装/召回日志（引擎同源统计，只含分段估算与条数，不含正文）。
+        if let Some(stats) = engine2.take_last_prompt_log_stats(&friend2) {
+            let e = &stats.estimate;
+            let _ = crate::state::append_log(
+                &log_dir,
+                "INFO",
+                &format!(
+                    "[chat] prompt_assembled friend={} estimated=true systemTokens={} personaTokens={} promptPackTokens={} constraintTokens={} timeTokens={} userNameTokens={} lorebookTokens={} anchorTokens={} memoryTokens={} summaryTokens={} emotionTokens={} quoteTokens={} historyTokens={} currentTokens={} totalTokens={}",
+                    friend2,
+                    e.system_rules_tokens,
+                    e.persona_tokens,
+                    e.prompt_pack_tokens,
+                    e.persona_constraint_tokens,
+                    e.time_tokens,
+                    e.user_name_tokens,
+                    e.lorebook_tokens,
+                    e.anchor_tokens,
+                    e.memory_tokens,
+                    e.summary_tokens,
+                    e.emotion_tokens,
+                    e.quote_tokens,
+                    e.history_tokens,
+                    e.current_tokens,
+                    e.total_tokens,
+                ),
+            );
+            let _ = crate::state::append_log(
+                &log_dir,
+                "INFO",
+                &format!(
+                    "[memory] recall friend={} match_status={} memoryInject={} anchorCount={} relevantCount={} summaryCount={} injectedTokens={}",
+                    friend2,
+                    stats.match_status,
+                    stats.memory_inject,
+                    stats.anchor_count,
+                    stats.relevant_count,
+                    stats.summary_count,
+                    stats.injected_tokens,
+                ),
+            );
         }
 
         // 数据纪元已变（清空/导入）或朋友已被删除：放弃落库，防旧回复复活已删数据。
@@ -1823,6 +1921,74 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
             };
             let db_guard = crate::state::lock_recover(&db);
             let _ = insert_chat_message(db_guard.conn(), &row);
+        }
+
+        // usage（API 返回原值，缺失记 none 不估算）与收尾/网络错误日志：
+        // 状态码从错误详情解析（router 形态「API 调用失败: 429 …」），详情写入时打码。
+        let duration_ms = started_at.elapsed().as_millis();
+        if let Some(u) = &usage {
+            let _ = crate::state::append_log(
+                &log_dir,
+                "INFO",
+                &format!(
+                    "[usage] api_usage friend={} model={} promptTokens={} completionTokens={} totalTokens={} cachedTokens={} durationMs={}",
+                    friend2,
+                    model_name,
+                    u.prompt_tokens,
+                    u.completion_tokens,
+                    u.total_tokens,
+                    u.cached_tokens
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "none".to_string()),
+                    duration_ms,
+                ),
+            );
+        }
+        if summary_called {
+            let _ = crate::state::append_log(
+                &log_dir,
+                "INFO",
+                &format!(
+                    "[usage] summary_usage friend={} promptTokens={} completionTokens={} totalTokens={}",
+                    friend2,
+                    summary_usage.as_ref().map(|u| u.prompt_tokens.to_string()).unwrap_or_else(|| "none".to_string()),
+                    summary_usage.as_ref().map(|u| u.completion_tokens.to_string()).unwrap_or_else(|| "none".to_string()),
+                    summary_usage.as_ref().map(|u| u.total_tokens.to_string()).unwrap_or_else(|| "none".to_string()),
+                ),
+            );
+        }
+        if status == "failed" {
+            let detail = error_detail.as_deref().unwrap_or("");
+            let http_status = detail
+                .split(|c: char| !c.is_ascii_digit())
+                .find(|t| t.len() == 3 && t.parse::<u16>().map(|n| (400..=599).contains(&n)).unwrap_or(false))
+                .unwrap_or("none");
+            let _ = crate::state::append_log(
+                &log_dir,
+                "ERROR",
+                &format!(
+                    "[network] generation_failed friend={} model={} errorKind={} httpStatus={} durationMs={} detail={}",
+                    friend2,
+                    model_name,
+                    error_kind.as_deref().unwrap_or("unknown"),
+                    http_status,
+                    duration_ms,
+                    detail.chars().take(300).collect::<String>(),
+                ),
+            );
+        } else {
+            let _ = crate::state::append_log(
+                &log_dir,
+                "INFO",
+                &format!(
+                    "[chat] generation_finished friend={} status={} rows={} usage={} durationMs={}",
+                    friend2,
+                    status,
+                    rows_written.len(),
+                    if usage.is_some() { "api" } else { "none" },
+                    duration_ms,
+                ),
+            );
         }
 
         let payload = json!({
@@ -2277,6 +2443,7 @@ mod tests {
                     allow_private_http: true,
                     quote_content: None,
                     user_name: None,
+                    friend_name: None,
                     max_tokens: Some(256),
                     summary_mode: "local".to_string(),
                     humanize: false,

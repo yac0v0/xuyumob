@@ -1,6 +1,39 @@
 // Tauri 命令封装层：前端只经这里与 Rust 通信（不直连模型 API / 数据库 / Key 明文）。
 import { invoke } from "@tauri-apps/api/core";
 import type { ExportScanReport } from "./export-scan";
+import { logDebug, logError, logInfo, logWarn } from "./logger";
+
+/** 日志只记主机名：baseUrl 可能带路径/参数，完整串不进日志。 */
+function logHost(url: string | null | undefined): string {
+  if (!url) return "";
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
+function logErr(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** 网络类调用埋点：成功记耗时与结果指标，失败记 errorKind/详情（打码在 logger 层）。 */
+async function loggedNetwork<T>(
+  event: string,
+  detail: Record<string, unknown>,
+  fn: () => Promise<T>,
+  okDetail?: (value: T) => Record<string, unknown>,
+): Promise<T> {
+  const started = Date.now();
+  try {
+    const value = await fn();
+    logInfo("network", event, { ...detail, ok: true, durationMs: Date.now() - started, ...okDetail?.(value) });
+    return value;
+  } catch (e) {
+    logWarn("network", `${event}_failed`, { ...detail, ok: false, durationMs: Date.now() - started, error: logErr(e) });
+    throw e;
+  }
+}
 
 export type { ExportScanFinding, ExportScanReport } from "./export-scan";
 
@@ -444,10 +477,18 @@ export const api = {
   providerSave: (input: ProviderInput) => invoke<ProviderView>("provider_save", { input }),
   providerUsage: (id: string) => invoke<FriendBrief[]>("provider_usage", { id }),
   providerDelete: (id: string) => invoke<void>("provider_delete", { id }),
-  providerTest: (id: string) => withInvokeTimeout(invoke<TestResult>("provider_test", { id }), "测试连接"),
-  providerModels: (id: string) => withInvokeTimeout(invoke<ModelInfo[]>("provider_models", { id }), "拉取模型列表"),
+  providerTest: (id: string) =>
+    loggedNetwork("provider_test", { providerId: id },
+      () => withInvokeTimeout(invoke<TestResult>("provider_test", { id }), "测试连接"),
+      (r) => ({ resultOk: r.ok, latencyMs: r.latencyMs, modelCount: r.models.length, errorKind: r.errorKind })),
+  providerModels: (id: string) =>
+    loggedNetwork("provider_models", { providerId: id },
+      () => withInvokeTimeout(invoke<ModelInfo[]>("provider_models", { id }), "拉取模型列表"),
+      (models) => ({ modelCount: models.length })),
   providerProbe: (baseUrl: string, apiKey: string | null, allowPrivateHttp: boolean) =>
-    withInvokeTimeout(invoke<TestResult>("provider_probe", { baseUrl, apiKey, allowPrivateHttp }), "测试连接"),
+    loggedNetwork("provider_probe", { host: logHost(baseUrl), hasKey: !!apiKey },
+      () => withInvokeTimeout(invoke<TestResult>("provider_probe", { baseUrl, apiKey, allowPrivateHttp }), "测试连接"),
+      (r) => ({ resultOk: r.ok, latencyMs: r.latencyMs, modelCount: r.models.length, errorKind: r.errorKind })),
   /**
    * 「更新可用模型」：后端命令 provider_fetch_models（与后端路约定）。
    * 入参沿用现有 provider 命令结构：已保存服务商传 providerId（后端用密钥库
@@ -461,7 +502,10 @@ export const api = {
     baseUrl: string;
     apiKey: string | null;
     allowPrivateHttp: boolean;
-  }): Promise<ModelInfo[]> => {
+  }): Promise<ModelInfo[]> => loggedNetwork(
+    "fetch_models",
+    { providerId: args.providerId, host: logHost(args.baseUrl), hasKey: !!args.apiKey },
+    async () => {
     const raw = await withInvokeTimeout(invoke<Array<string | ModelInfo>>("provider_fetch_models", { id: args.providerId, baseUrl: args.baseUrl, apiKey: args.apiKey, allowPrivateHttp: args.allowPrivateHttp }), "更新可用模型");
     const byId = new Map<string, ModelInfo>();
     for (const m of raw ?? []) {
@@ -473,7 +517,9 @@ export const api = {
       if (!prev || (prev.contextWindow == null && info.contextWindow != null)) byId.set(info.id, info);
     }
     return Array.from(byId.values());
-  },
+    },
+    (models) => ({ modelCount: models.length }),
+  ),
   friendBindModel: (friendId: string, bindingJson: string | null) =>
     invoke<void>("friend_bind_model", { friendId, bindingJson }),
   friendsUnbound: () => invoke<FriendBrief[]>("friends_unbound"),
@@ -512,6 +558,18 @@ export const api = {
       "friend_save_full",
       { input, entries },
     );
+    logInfo("import", input.id ? "friend_updated" : "friend_created", {
+      personaMode: input.persona.mode,
+      personaChars:
+        input.persona.text.length +
+        input.persona.fields.personality.length +
+        input.persona.fields.background.length +
+        input.persona.fields.speaking.length +
+        input.persona.fields.relation.length +
+        input.persona.fields.bottomLine.length,
+      lorebookCount: entries.length,
+      tagCount: input.tags.length,
+    });
     return {
       full: hydrateFriend(raw.full),
       lorebook: (raw.lorebook ?? []).map((e) => ({ ...e, id: e.id ?? null })),
@@ -524,7 +582,24 @@ export const api = {
   friendSetGroup: (friendId: string, groupName: string | null) =>
     invoke<number>("friend_set_group", { friendId, groupName }),
   dataWipeAll: () => invoke<void>("data_wipe_all"),
-  charaParse: (fileBase64: string) => invoke<CharaCard>("chara_parse", { fileBase64 }),
+  charaParse: async (fileBase64: string): Promise<CharaCard> => {
+    try {
+      const card = await invoke<CharaCard>("chara_parse", { fileBase64 });
+      logInfo("import", "chara_parsed", {
+        sourceKind: card.sourceKind,
+        base64Chars: fileBase64.length,
+        worldbookCount: card.worldbook.length,
+        tagCount: card.tags.length,
+        descriptionChars: card.description.length,
+        personalityChars: card.personality.length,
+        hasAvatar: !!card.avatar,
+      });
+      return card;
+    } catch (e) {
+      logWarn("import", "chara_parse_failed", { base64Chars: fileBase64.length, error: logErr(e) });
+      throw e;
+    }
+  },
   /** 导出前扫描角色卡文本：有命中前端弹确认抽屉，无命中直出（不删改）。 */
   charaExportScan: (friendId: string) =>
     invoke<ExportScanReport>("chara_export_scan", { friendId }),
@@ -652,24 +727,53 @@ export interface CompressResult {
 }
 
 export const chatApi = {
-  init: (friendId: string) => invoke<ChatInitView>("chat_init", { friendId }),
+  init: async (friendId: string): Promise<ChatInitView> => {
+    const view = await invoke<ChatInitView>("chat_init", { friendId });
+    logDebug("chat", "init", {
+      friendId,
+      bound: view.bound,
+      model: view.model,
+      thinkingEffort: view.thinkingEffort ?? "none",
+      promptPackTokens: view.promptPackTokens,
+      contextWindow: view.contextWindow,
+      generating: view.generating,
+    });
+    return view;
+  },
   // M5 修复轮 P1-34：复合游标 (createdAt, rowId)——同毫秒消息翻页不跳过。
   messages: (friendId: string, limit?: number, beforeMs?: number, beforeRowId?: number) =>
     invoke<ChatMessageRow[]>("chat_messages", { friendId, limit: limit ?? null, beforeMs: beforeMs ?? null, beforeRowId: beforeRowId ?? null }),
   deleteMessage: (friendId: string, id: string) => invoke<boolean>("chat_delete_message", { friendId, id }),
-  send: (friendId: string, content: string, quoteContent?: string, quoteId?: string | null, quoteAuthor?: string | null) =>
-    invoke<void>("chat_send", {
-      input: {
+  send: async (friendId: string, content: string, quoteContent?: string, quoteId?: string | null, quoteAuthor?: string | null) => {
+    try {
+      await invoke<void>("chat_send", {
+        input: {
+          friendId,
+          content,
+          quoteContent: quoteContent ?? null,
+          quoteId: quoteId ?? null,
+          quoteAuthor: quoteAuthor ?? null,
+        },
+      });
+      // 只记字数/token 估算，不记正文
+      logInfo("chat", "send_requested", {
         friendId,
-        content,
-        quoteContent: quoteContent ?? null,
-        quoteId: quoteId ?? null,
-        quoteAuthor: quoteAuthor ?? null,
-      },
-    }),
+        contentChars: content.length,
+        contentTokensEst: roughTokens(content),
+        hasQuote: !!quoteContent,
+      });
+    } catch (e) {
+      logWarn("chat", "send_rejected", { friendId, contentChars: content.length, error: logErr(e) });
+      throw e;
+    }
+  },
   stop: (friendId: string) => invoke<void>("chat_stop", { friendId }),
   retry: (friendId: string, replyGroupId: string) => invoke<void>("chat_retry", { friendId, replyGroupId }),
-  compress: (friendId: string) => invoke<CompressResult>("chat_compress", { friendId }),
+  compress: async (friendId: string): Promise<CompressResult> => {
+    const result = await invoke<CompressResult>("chat_compress", { friendId });
+    logInfo("memory", "compress", { friendId, ...result });
+    return result;
+  },
 };
 
 /** 监听聊天事件（chat://stream / chat://finished），返回取消监听函数。非 Tauri 环境（测试）下空转。 */
@@ -677,7 +781,46 @@ export async function onChatEvent<T>(
   event: "chat://stream" | "chat://finished",
   handler: (payload: T) => void,
 ): Promise<() => void> {
-  return onTauriEvent(event, handler);
+  return onTauriEvent<T>(event, (payload: T) => {
+    if (event === "chat://stream") {
+      const p = payload as unknown as ChatStreamEvent;
+      if (p.usage) {
+        logInfo("usage", "api_usage", {
+          friendId: p.friendId,
+          promptTokens: p.usage.prompt_tokens,
+          completionTokens: p.usage.completion_tokens,
+          totalTokens: p.usage.total_tokens,
+        });
+      }
+      if (p.retry) {
+        logWarn("network", "retry", {
+          friendId: p.friendId,
+          attempt: p.retry.attempt,
+          maxAttempts: p.retry.maxAttempts,
+          delayMs: p.retry.delayMs,
+          reason: p.retry.reason,
+        });
+      }
+    } else {
+      const p = payload as unknown as ChatFinishedEvent;
+      if (p.status === "failed") {
+        const statusMatch = /\b(4\d\d|5\d\d)\b/.exec(p.errorDetail ?? "");
+        logError("network", "generation_failed", {
+          friendId: p.friendId,
+          errorKind: p.errorKind ?? "unknown",
+          httpStatus: statusMatch ? Number(statusMatch[1]) : null,
+          error: p.errorDetail ?? "",
+        });
+      } else {
+        logInfo("chat", "generation_finished", {
+          friendId: p.friendId,
+          status: p.status,
+          rowCount: p.rows?.length ?? 0,
+        });
+      }
+    }
+    handler(payload);
+  });
 }
 
 /** 1.0.21 流式备份导出进度（backup://export-progress，rows/files 为累计值）。 */
@@ -957,17 +1100,47 @@ export interface PluginInspectInfo extends PluginManifestInfo {
 
 export const pluginApi = {
   /** auto=true 为自动/批量更新通道，后端按信任分级拒绝非 official。 */
-  installB64: (b64: string, auto = false) =>
-    invoke<PluginManifestInfo>("plugin_install", { b64, auto }),
+  installB64: async (b64: string, auto = false): Promise<PluginManifestInfo> => {
+    try {
+      const manifest = await invoke<PluginManifestInfo>("plugin_install", { b64, auto });
+      logInfo("plugin", "installed", { id: manifest.id, kind: manifest.kind, version: manifest.version, auto, base64Chars: b64.length });
+      return manifest;
+    } catch (e) {
+      logError("plugin", "install_failed", { auto, base64Chars: b64.length, error: logErr(e) });
+      throw e;
+    }
+  },
   /** M4 审计③：本地导入先解析 manifest（含权限与信任分级），展示确认后才 install。 */
-  inspectB64: (b64: string) => invoke<PluginInspectInfo>("plugin_inspect", { b64 }),
-  uninstall: (id: string) => invoke<void>("plugin_uninstall", { id }),
+  inspectB64: async (b64: string): Promise<PluginInspectInfo> => {
+    try {
+      const info = await invoke<PluginInspectInfo>("plugin_inspect", { b64 });
+      logInfo("plugin", "inspected", { id: info.id, kind: info.kind, trust: info.trust, restricted: info.restricted });
+      return info;
+    } catch (e) {
+      logWarn("plugin", "inspect_failed", { base64Chars: b64.length, error: logErr(e) });
+      throw e;
+    }
+  },
+  uninstall: async (id: string) => {
+    await invoke<void>("plugin_uninstall", { id });
+    logInfo("plugin", "uninstalled", { id });
+  },
   // 后端 InstalledPlugin 只有 id/name/version/kind/enabled + manifest 嵌套，
   // 无扁平 author/description/permissions/scope：旧前端直读 p.author 恒
   // undefined，已安装列表/详情作者永远「未知作者」、描述空白。此处统一
   // 把 manifest 字段摊平（行字段优先，防 manifest 与登记不一致时串名）。
   list: async (): Promise<InstalledPluginInfo[]> => {
-    const rows = await invoke<InstalledPluginInfo[]>("plugin_list");
+    let rows: InstalledPluginInfo[];
+    try {
+      rows = await invoke<InstalledPluginInfo[]>("plugin_list");
+    } catch (e) {
+      logError("plugin", "load_failed", { error: logErr(e) });
+      throw e;
+    }
+    logDebug("plugin", "loaded", {
+      total: Array.isArray(rows) ? rows.length : 0,
+      enabled: Array.isArray(rows) ? rows.filter((x) => x.enabled).length : 0,
+    });
     return (Array.isArray(rows) ? rows : []).map((p) => ({
       ...(p.manifest ?? ({} as PluginManifestInfo)),
       ...p,
@@ -979,17 +1152,50 @@ export const pluginApi = {
       variants: p.variants ?? p.manifest?.variants ?? [],
     }));
   },
-  setEnabled: (id: string, enabled: boolean) => invoke<void>("plugin_set_enabled", { id, enabled }),
-  emojiImages: (id: string) => invoke<[string, string][]>("plugin_emoji_images", { id }),
-  promptEntries: (id: string) => invoke<[string, string][]>("plugin_prompt_entries", { id }),
+  setEnabled: async (id: string, enabled: boolean) => {
+    await invoke<void>("plugin_set_enabled", { id, enabled });
+    logInfo("plugin", "set_enabled", { id, enabled });
+  },
+  emojiImages: async (id: string): Promise<[string, string][]> => {
+    try {
+      const images = await invoke<[string, string][]>("plugin_emoji_images", { id });
+      logDebug("plugin", "asset_loaded", { id, kind: "emoji", entries: images.length });
+      return images;
+    } catch (e) {
+      logError("plugin", "asset_load_failed", { id, kind: "emoji", error: logErr(e) });
+      throw e;
+    }
+  },
+  promptEntries: async (id: string): Promise<[string, string][]> => {
+    try {
+      const entries = await invoke<[string, string][]>("plugin_prompt_entries", { id });
+      logDebug("plugin", "asset_loaded", { id, kind: "prompt", entries: entries.length });
+      return entries;
+    } catch (e) {
+      logError("plugin", "asset_load_failed", { id, kind: "prompt", error: logErr(e) });
+      throw e;
+    }
+  },
   /** variant=主题包变体 id（洒金气泡切换）；缺省取包内首个变体，无变体包忽略。 */
-  themeVariables: (id: string, variant?: string) =>
-    invoke<Record<string, string>>("plugin_theme_variables", { id, variant: variant ?? null }),
+  themeVariables: async (id: string, variant?: string): Promise<Record<string, string>> => {
+    try {
+      const vars = await invoke<Record<string, string>>("plugin_theme_variables", { id, variant: variant ?? null });
+      logDebug("plugin", "asset_loaded", { id, kind: "theme", entries: Object.keys(vars ?? {}).length, variant: variant ?? null });
+      return vars;
+    } catch (e) {
+      logError("plugin", "asset_load_failed", { id, kind: "theme", error: logErr(e) });
+      throw e;
+    }
+  },
   registryFetch: (urls: string[]) =>
     // 桥层 RegistryResult 带 serde camelCase，实际字段 sourceUrl（1.0.22 修：旧读 source_url 恒 undefined）
-    invoke<{ sourceUrl: string; items: unknown }>("plugin_registry_fetch", { urls }),
+    loggedNetwork("registry_fetch", { sources: urls.length },
+      () => invoke<{ sourceUrl: string; items: unknown }>("plugin_registry_fetch", { urls }),
+      (r) => ({ host: logHost(r.sourceUrl) })),
   download: (url: string, expectSha256: string) =>
-    invoke<string>("plugin_download", { url, expectSha256 }),
+    loggedNetwork("plugin_download", { host: logHost(url) },
+      () => invoke<string>("plugin_download", { url, expectSha256 }),
+      (b64) => ({ base64Chars: b64.length })),
   sendEmoji: (friendId: string, dataUrl: string) =>
     invoke<string>("message_send_emoji", { friendId, dataUrl }),
 };
@@ -1040,6 +1246,8 @@ export interface AppInfoView {
 export const appInfo = () => invoke<AppInfoView>("app_info");
 /** 最近 N 行本地日志（诊断导出用；Rust 侧已脱敏，不含 Key/聊天内容）。 */
 export const logTail = (maxLines = 40) => invoke<string>("log_tail", { maxLines });
+/** 全量日志文本（轮转+当前合并，Rust 导出二次打码）；设置页导出走 logger.exportLogs。 */
+export const logExportText = () => invoke<string>("log_export");
 
 /** M4 审计④ P10：系统栏外观 / 聊天背景文件存储。 */
 export const systemSetAppearance = (dark: boolean) =>
@@ -1223,7 +1431,11 @@ export interface FriendPackPreviewView {
 
 export const m9Api = {
   // ④ 记忆三层：条数 / 条目 / 锚点增删清 / 本轮注入量
-  memoryStats: (friendId: string) => invoke<MemoryLayerStatsView>("memory_stats", { friendId }),
+  memoryStats: async (friendId: string): Promise<MemoryLayerStatsView> => {
+    const stats = await invoke<MemoryLayerStatsView>("memory_stats", { friendId });
+    logDebug("memory", "stats", { friendId, ...stats });
+    return stats;
+  },
   memoryEntries: (friendId: string, layer?: number | null) =>
     invoke<MemoryEntryView[]>("memory_entries", { friendId, layer: layer ?? null }),
   memoryAnchorAdd: (friendId: string, content: string) =>
@@ -1244,15 +1456,33 @@ export const m9Api = {
   memoryClearLayers: (friendId: string) =>
     invoke<ClearMemoryLayersResult>("memory_clear_layers", { friendId }),
   // ⑤ 上下文分层用量
-  contextUsage: (friendId: string) => invoke<ContextUsageView>("context_usage", { friendId }),
+  contextUsage: async (friendId: string): Promise<ContextUsageView> => {
+    const usage = await invoke<ContextUsageView>("context_usage", { friendId });
+    // prompt 段落 token 估算（不记人设正文）；fromLastRound 区分真实组装/静态估算
+    logDebug("chat", "context_usage", { friendId, ...usage });
+    return usage;
+  },
   // ⑥ 提示词包 CRUD/排序/启停（enabled=自动注入按 scope；芯片临时注入走 chatApi.send）
   promptPackList: () => invoke<PromptPackView[]>("prompt_pack_list"),
-  promptPackSave: (input: { id?: string | null; name: string; content: string; scope: string; friendId?: string | null; enabled: boolean }) =>
-    invoke<string>("prompt_pack_save", { id: input.id ?? null, name: input.name, content: input.content, scope: input.scope, friendId: input.friendId ?? null, enabled: input.enabled }),
+  promptPackSave: async (input: { id?: string | null; name: string; content: string; scope: string; friendId?: string | null; enabled: boolean }): Promise<string> => {
+    const id = await invoke<string>("prompt_pack_save", { id: input.id ?? null, name: input.name, content: input.content, scope: input.scope, friendId: input.friendId ?? null, enabled: input.enabled });
+    logInfo("plugin", "prompt_pack_saved", {
+      id,
+      isNew: !input.id,
+      scope: input.scope,
+      enabled: input.enabled,
+      contentChars: input.content.length,
+      contentTokensEst: roughTokens(input.content),
+    });
+    return id;
+  },
   promptPackDelete: (id: string) => invoke<boolean>("prompt_pack_delete", { id }),
   promptPackReorder: (ids: string[]) => invoke<void>("prompt_pack_reorder", { ids }),
-  promptPackSetEnabled: (id: string, enabled: boolean) =>
-    invoke<boolean>("prompt_pack_set_enabled", { id, enabled }),
+  promptPackSetEnabled: async (id: string, enabled: boolean): Promise<boolean> => {
+    const ok = await invoke<boolean>("prompt_pack_set_enabled", { id, enabled });
+    logInfo("plugin", "prompt_pack_set_enabled", { id, enabled, ok });
+    return ok;
+  },
   // ⑧ 分组实体表（空组持久化 / 删组改名 / 进备份）
   groupList: () => invoke<FriendGroupView[]>("group_list"),
   groupEnsure: (name: string) => invoke<FriendGroupView>("group_ensure", { name }),
@@ -1286,8 +1516,16 @@ export const m9Api = {
     invoke<FriendPackExportResult>("friend_pack_export", { friendId, sections, password: password ?? null, format: format ?? null, scanConfirmed }),
   friendPackPreview: (b64: string, password?: string | null) =>
     invoke<FriendPackPreviewView>("friend_pack_preview", { b64, password: password ?? null }),
-  friendPackImport: (b64: string, password: string | null, mode: "merge" | "overwrite") =>
-    invoke<BackupImportReport>("friend_pack_import", { b64, password, mode }),
+  friendPackImport: async (b64: string, password: string | null, mode: "merge" | "overwrite"): Promise<BackupImportReport> => {
+    try {
+      const report = await invoke<BackupImportReport>("friend_pack_import", { b64, password, mode });
+      logInfo("import", "friend_pack_imported", { mode, imported: report.imported, fileErrorCount: report.fileErrors.length });
+      return report;
+    } catch (e) {
+      logWarn("import", "friend_pack_import_failed", { mode, base64Chars: b64.length, error: logErr(e) });
+      throw e;
+    }
+  },
   /** 1.0.22 分片上传版单朋友包预览/导入（流式，>512MB 不全量进内存）：
    *  先 uploadBackupFile 分片上传拿 uploadId，再走文件版命令；导入成功后端删 .part，
    *  失败保留可重试，放弃时 backupApi.abortUpload 清理。 */
@@ -1372,8 +1610,16 @@ export const backupApi = {
     }),
   preview: (b64: string, password?: string | null) =>
     invoke<BackupPreviewView>("backup_preview", { b64, password: password ?? null }),
-  importZip: (b64: string, mode: "merge" | "overwrite", password?: string | null) =>
-    invoke<BackupImportReport>("backup_import", { b64, mode, password: password ?? null }),
+  importZip: async (b64: string, mode: "merge" | "overwrite", password?: string | null): Promise<BackupImportReport> => {
+    try {
+      const report = await invoke<BackupImportReport>("backup_import", { b64, mode, password: password ?? null });
+      logInfo("import", "backup_imported", { mode, imported: report.imported, fileErrorCount: report.fileErrors.length });
+      return report;
+    } catch (e) {
+      logWarn("import", "backup_import_failed", { mode, base64Chars: b64.length, error: logErr(e) });
+      throw e;
+    }
+  },
   autoRun: (maxCopies: number, intervalDays: number) =>
     invoke<string | null>("backup_auto_run", { maxCopies, intervalDays }),
   snapshotList: () => invoke<SnapshotItem[]>("backup_snapshot_list"),
@@ -1432,8 +1678,16 @@ export const updateApi = {
 // ---------------------------------------------------------------------------
 export const desktopApi = {
   preview: (b64: string) => invoke<BackupPreviewView>("desktop_preview", { b64 }),
-  importZip: (b64: string, mode: "merge" | "overwrite") =>
-    invoke<BackupImportReport>("desktop_import", { b64, mode }),
+  importZip: async (b64: string, mode: "merge" | "overwrite"): Promise<BackupImportReport> => {
+    try {
+      const report = await invoke<BackupImportReport>("desktop_import", { b64, mode });
+      logInfo("import", "desktop_imported", { mode, imported: report.imported, fileErrorCount: report.fileErrors.length });
+      return report;
+    } catch (e) {
+      logWarn("import", "desktop_import_failed", { mode, base64Chars: b64.length, error: logErr(e) });
+      throw e;
+    }
+  },
   exportZip: () => invoke<BackupExportResult>("desktop_export"),
 };
 

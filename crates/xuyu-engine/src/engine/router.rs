@@ -168,10 +168,13 @@ fn parse_usage(value: &Value) -> Option<TokenUsage> {
     }
     // M5 修复轮 P1-14：缓存命中量真实解析（OpenAI 系 prompt_tokens_details.cached_tokens），
     // 服务商未返回则 None（不估算冒充）。
+    // DeepSeek 顶层 prompt_cache_hit_tokens（桌面已解析，移动补齐）；部分中转顶层 cached_tokens。
     let cached = usage
         .get("prompt_tokens_details")
         .or_else(|| usage.get("input_tokens_details"))
         .and_then(|d| d.get("cached_tokens"))
+        .or_else(|| usage.get("prompt_cache_hit_tokens"))
+        .or_else(|| usage.get("cached_tokens"))
         .and_then(Value::as_u64)
         .map(clamp);
     Some(TokenUsage {
@@ -757,6 +760,22 @@ mod tests {
             },
             reasoning_effort: None,
         }
+    }
+
+    #[test]
+    fn parse_usage_reads_prompt_cache_hit_tokens() {
+        // DeepSeek 顶层字段（无 prompt_tokens_details）
+        let v = json!({"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"prompt_cache_hit_tokens":80,"prompt_cache_miss_tokens":20}});
+        assert_eq!(parse_usage(&v).unwrap().cached_tokens, Some(80));
+        // OpenAI 系 details 优先
+        let v = json!({"usage":{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":60},"prompt_cache_hit_tokens":80}});
+        assert_eq!(parse_usage(&v).unwrap().cached_tokens, Some(60));
+        // 顶层 cached_tokens 中转口径
+        let v = json!({"usage":{"prompt_tokens":100,"completion_tokens":10,"cached_tokens":33}});
+        assert_eq!(parse_usage(&v).unwrap().cached_tokens, Some(33));
+        // 未返回不估算
+        let v = json!({"usage":{"prompt_tokens":100,"completion_tokens":10}});
+        assert_eq!(parse_usage(&v).unwrap().cached_tokens, None);
     }
 
     #[test]
