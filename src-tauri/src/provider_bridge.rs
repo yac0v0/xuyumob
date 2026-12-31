@@ -313,7 +313,8 @@ async fn probe_for_provider(state: &State<'_, AppState>, id: &str) -> Result<Tes
             error_kind: None,
             error_detail: None,
             models: probe.models,
-        }),
+            })
+        }
         Err(e) => {
             let (kind, msg) = classify_msg(&e);
             Ok(TestResult {
@@ -589,5 +590,4 @@ mod tests {
         assert!(!s.contains("key"));
         assert!(s.contains("鉴权失败"));
     }
-}
 }
