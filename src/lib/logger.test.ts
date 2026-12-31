@@ -127,44 +127,32 @@ describe("logger 中央日志器", () => {
     expect(seen).toEqual(["one", "two", "three"]);
   });
 
-  it("exportLogs 下载路径：合并后端日志且文件内容无明文 key", async () => {
+  it("exportLogs 保存到本机：走 log_export_save 落盘回路径，内容无明文 key", async () => {
     logInfo("app", "startup", { version: "1.0.35" });
-    vi.mocked(invoke).mockResolvedValue(
-      `1700000000000 INFO [chat] prompt_assembled totalTokens=1280\n1700000001000 WARN [network] old key=${FAKE_KEY}`,
-    );
-    let captured: File | null = null;
-    const createObjectURL = vi.fn((f: File) => {
-      captured = f;
-      return "blob:mock";
+    let savedText = "";
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "log_export") {
+        return `1700000000000 INFO [chat] prompt_assembled totalTokens=1280\n1700000001000 WARN [network] old key=${FAKE_KEY}`;
+      }
+      if (cmd === "log_export_save") {
+        savedText = (args as { text: string }).text;
+        return { fileName: "xuyu-logs-1.log", savedPath: "/data/exports/xuyu-logs-1.log", sizeBytes: savedText.length };
+      }
+      return undefined;
     });
-    const revokeObjectURL = vi.fn();
-    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL });
-    const click = vi.fn();
-    const originalCreate = document.createElement.bind(document);
-    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
-      const el = originalCreate(tag);
-      if (tag === "a") el.click = click;
-      return el;
-    });
-    try {
-      const result = await exportLogs("1.0.35");
-      expect(result.shared).toBe(false);
-      expect(result.fileName).toMatch(/^xuyu-logs-.*\.log$/);
-      expect(click).toHaveBeenCalledTimes(1);
-      const text = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsText(captured!);
-      });
-      expect(text).toContain("[app] startup");
-      expect(text).toContain("[chat] prompt_assembled");
-      expect(text).not.toContain(FAKE_KEY);
-      expect(text).toContain("[REDACTED]");
-    } finally {
-      vi.unstubAllGlobals();
-      vi.restoreAllMocks();
-    }
+    const result = await exportLogs("1.0.35", "save");
+    expect(result.shared).toBe(false);
+    expect(result.savedPath).toBe("/data/exports/xuyu-logs-1.log");
+    expect(result.fileName).toMatch(/^xuyu-logs-.*\.log$/);
+    expect(savedText).toContain("[app] startup");
+    expect(savedText).toContain("[chat] prompt_assembled");
+    expect(savedText).not.toContain(FAKE_KEY);
+    expect(savedText).toContain("[REDACTED]");
+  });
+
+  it("exportLogs 分享不受支持时明确报错，不假装成功", async () => {
+    vi.mocked(invoke).mockResolvedValue("");
+    await expect(exportLogs("1.0.35", "share")).rejects.toThrow("不支持应用内分享");
   });
 
   it("sink 失败不抛错、不阻塞后续条目", async () => {

@@ -17,9 +17,9 @@ fn main() {
         println!("cargo:rustc-env=XUYU_VERSION_CODE=1000000");
     }
 
-    // 安全例外（插件越界收口）优化版：133 条自有命令全部登记 AppManifest；
+    // 安全例外（插件越界收口）优化版：134 条自有命令全部登记 AppManifest；
     // 命令块由 scripts/check-command-acl.py --write 从 scripts/command-tiers.json 生成，勿手改。
-    // capabilities/default.json 只给 main 授 130 条 + core 最小集 5 条，零调用 3 条显式 deny（log_line/log_export 为中央日志器调用）。
+    // capabilities/default.json 只给 main 授 131 条 + core 最小集 5 条，零调用 3 条显式 deny（log_line/log_export 为中央日志器调用）。
     // 1.0.29:含导出扫描新增 backup_scan/chara_export_scan/friend_pack_scan。
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
@@ -33,6 +33,7 @@ fn main() {
             "log_line",
             "log_tail",
             "log_export",
+            "log_export_save",
             "system_insets",
             "system_set_appearance",
             "theme_bg_save",

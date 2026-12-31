@@ -132,14 +132,25 @@ describe("parsePersonaFile 无标题 / 未识别 / 文件名取名", () => {
     expect(nameFromFilename("无扩展名")).toBe("无扩展名");
   });
 
-  it("未识别段并入背景并警告", () => {
+  it("未识别段并入背景并警告（喜好已扩表归性格，真未识别才汇总）", () => {
     const { draft, warnings } = parsePersonaFile(
-      "名字：甲\n性格：温和\n\n## 喜好\n爱吃辣，不吃香菜\n",
+      "名字：甲\n性格：温和\n\n## 喜好\n爱吃辣，不吃香菜\n\n## 玄学杂谈\n命里带水\n",
       "h.md",
     );
-    expect(draft.persona.fields.background).toContain("喜好");
-    expect(draft.persona.fields.background).toContain("爱吃辣");
-    expect(warnings.some((w) => w.includes("未识别段落「喜好」"))).toBe(true);
+    expect(draft.persona.fields.personality).toContain("喜好：爱吃辣");
+    expect(draft.persona.fields.background).toContain("玄学杂谈");
+    expect(warnings.some((w) => w.includes("未识别段落「玄学杂谈」"))).toBe(true);
+    expect(warnings.some((w) => w.includes("未识别段落「喜好」"))).toBe(false);
+  });
+
+  it("多个未识别段只汇总一条提醒，内容全并入背景", () => {
+    const secs = Array.from({ length: 20 }, (_, i) => `## 杂项${i}\n内容${i}`).join("\n\n");
+    const { draft, warnings } = parsePersonaFile(`名字：甲\n性格：温和\n\n${secs}\n`, "many.md");
+    const unknown = warnings.filter((w) => w.startsWith("未识别段落"));
+    expect(unknown).toHaveLength(1);
+    expect(unknown[0]).toContain("等 20 段");
+    expect(unknown[0]).toContain("「杂项0」");
+    expect(draft.persona.fields.background).toContain("内容19");
   });
 
   it("标题下未分段文字并入背景并警告", () => {
@@ -216,13 +227,14 @@ describe("parsePersonaFile 世界书", () => {
     });
   });
 
-  it("无关键词条目常驻并警告耗 Token", () => {
+  it("无关键词条目以标题作触发词非常驻（不白烧 Token）", () => {
     const { lorebook, warnings } = parsePersonaFile(
       "名字：甲\n条目：口头禅\n他总说「慢慢来」。\n",
       "o.txt",
     );
-    expect(lorebook[0].constant).toBe(true);
-    expect(warnings.some((w) => w.includes("常驻"))).toBe(true);
+    expect(lorebook[0].keywords).toEqual(["口头禅"]);
+    expect(lorebook[0].constant).toBe(false);
+    expect(warnings.some((w) => w.includes("常驻"))).toBe(false);
   });
 
   it("空内容条目跳过并警告", () => {
@@ -256,14 +268,70 @@ describe("编码与大小校验", () => {
 });
 
 import { extractDocxText, isDocxFile } from "./persona-file";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+// 真实人设 docx 是本机私有样本，不进仓：路径经环境变量给，缺失时跳过（CI 不挂）。
+const DOCX_SAMPLE = process.env.XUYU_DOCX_SAMPLE ?? "";
 describe("docx 原生导入", () => {
-  it("真实人设 docx 解出正文并识别姓名", async () => {
-    const buf = readFileSync("/home/hatch/workspace/user/files/______0_k6r3.docx");
-    expect(isDocxFile("x.docx", buf)).toBe(true);
-    const text = await extractDocxText(buf);
-    expect(text.length).toBeGreaterThan(20000);
-    const { draft } = parsePersonaFile(text, "人设.docx");
-    expect(draft.name).toBe("劭思铭");
+  it.skipIf(!DOCX_SAMPLE || !existsSync(DOCX_SAMPLE))(
+    "真实人设 docx 解出正文并识别姓名",
+    async () => {
+      const buf = readFileSync(DOCX_SAMPLE);
+      expect(isDocxFile("x.docx", buf)).toBe(true);
+      const text = await extractDocxText(buf);
+      expect(text.length).toBeGreaterThan(20000);
+      const { draft } = parsePersonaFile(text, "人设.docx");
+      expect(draft.name).toBeTruthy();
+    },
+  );
+});
+
+describe("导入段落自动识别扩别名（实机 docx）", () => {
+  it("家世/外貌/关系/经历等归位字段，未识别才汇总", () => {
+    const text = [
+      "【{{char}}/你的角色】",
+      "姓名：劭某",
+      "英文名：Luther",
+      "性别：男",
+      "年龄：33岁",
+      "家世背景：港岛世家旁支",
+      "成长经历：少年离家求学",
+      "性格：冷静克制",
+      "外貌：眉眼深邃",
+      "穿衣风格：深色西装",
+      "饮食习惯：不吃辣",
+      "三观：利益优先",
+      "与{{user}}的过往：自幼资助抚养",
+      "排雷：不接受背叛",
+      "【劭某的人际关系】【{{char}}/你的其他角色】",
+      "•劭父：他的父亲，关系疏离。",
+      "•林妍：台面女伴，无亲密接触。",
+      "【{{user}}/我的角色】",
+      "姓名：不该覆盖",
+      "性别：女",
+      "家世：普通家庭",
+      "【时代与空间定位】",
+      "时代定位：现代微架空",
+      "空间定位：以香港为核心",
+    ].join("\n");
+    const { draft, lorebook, warnings } = parsePersonaFile(text, "card.docx");
+    expect(draft.name).toBe("劭某"); // 用户段姓名不覆盖
+    expect(draft.gender).toBe("男");
+    expect(draft.persona.fields.background).toContain("家世背景：港岛世家旁支");
+    expect(draft.persona.fields.background).toContain("成长经历：少年离家求学");
+    expect(draft.persona.fields.background).toContain("英文名：Luther");
+    expect(draft.persona.fields.personality).toContain("外貌：眉眼深邃");
+    expect(draft.persona.fields.personality).toContain("穿衣风格：深色西装");
+    expect(draft.persona.fields.personality).toContain("三观：利益优先");
+    expect(draft.persona.fields.relation).toContain("自幼资助抚养");
+    expect(draft.persona.fields.relation).toContain("我的角色");
+    expect(draft.persona.fields.bottomLine).toContain("不接受背叛");
+    // 人际关系人物进世界书，标题作关键词非常驻
+    expect(lorebook.map((e) => e.title)).toEqual(
+      expect.arrayContaining(["劭父", "林妍", "时代定位", "空间定位"]),
+    );
+    expect(lorebook.find((e) => e.title === "劭父")?.keywords).toEqual(["劭父"]);
+    expect(lorebook.find((e) => e.title === "劭父")?.constant).toBe(false);
+    expect(warnings.some((w) => w.includes("未识别段落"))).toBe(false);
+    expect(warnings.some((w) => w.includes("重复出现"))).toBe(false);
   });
 });

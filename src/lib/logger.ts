@@ -204,11 +204,37 @@ export interface LogExportResult {
   fileName: string;
   bytes: number;
   shared: boolean;
+  /** 保存到本机时的完整落点路径（分享时为空） */
+  savedPath?: string;
 }
 
-/** 导出日志文件：优先系统分享（可分享文件时），否则浏览器下载。 */
-export async function exportLogs(appVersion?: string): Promise<LogExportResult> {
-  logInfo("app", "log_export_requested", { ringEntries: ring.length });
+export type LogExportDestination = "save" | "share";
+
+/** 当前系统能否应用内分享文件（WebView 多数不支持，界面据此禁用分享选项）。 */
+export function canShareLogFile(): boolean {
+  const nav = navigator as Navigator & {
+    canShare?: (data: { files: File[] }) => boolean;
+    share?: (data: { files: File[]; title: string }) => Promise<void>;
+  };
+  try {
+    const probe = new File([""], "xuyu-logs.log", { type: "text/plain" });
+    return Boolean(nav.canShare?.({ files: [probe] }) && nav.share);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 导出日志文件，目的地由用户选（实机反馈：旧 blob 下载在 WebView 无落点，
+ * 报成功却找不到文件——已删除该路径）：
+ * - save：Rust 落盘应用数据目录 exports/ 并回完整路径，界面明示落点；
+ * - share：系统分享（不支持时明确报错，不假装成功）。
+ */
+export async function exportLogs(
+  appVersion?: string,
+  destination: LogExportDestination = "save",
+): Promise<LogExportResult> {
+  logInfo("app", "log_export_requested", { ringEntries: ring.length, destination });
   await flushLogs();
   let backendText = "";
   try {
@@ -217,29 +243,25 @@ export async function exportLogs(appVersion?: string): Promise<LogExportResult> 
     backendText = "";
   }
   const text = buildLogExportText({ backendText, appVersion });
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const fileName = `xuyu-logs-${stamp}.log`;
-  const file = new File([text], fileName, { type: "text/plain;charset=utf-8" });
-  const nav = navigator as Navigator & {
-    canShare?: (data: { files: File[] }) => boolean;
-    share?: (data: { files: File[]; title: string }) => Promise<void>;
-  };
-  if (nav.canShare?.({ files: [file] }) && nav.share) {
+  if (destination === "share") {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const fileName = `xuyu-logs-${stamp}.log`;
+    const file = new File([text], fileName, { type: "text/plain;charset=utf-8" });
+    const nav = navigator as Navigator & {
+      canShare?: (data: { files: File[] }) => boolean;
+      share?: (data: { files: File[]; title: string }) => Promise<void>;
+    };
+    if (!nav.canShare?.({ files: [file] }) || !nav.share) {
+      throw new Error("当前系统不支持应用内分享，请改选「保存到本机」");
+    }
     await nav.share({ files: [file], title: "絮语运行日志" });
     return { fileName, bytes: file.size, shared: true };
   }
-  const url = URL.createObjectURL(file);
-  try {
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-  return { fileName, bytes: file.size, shared: false };
+  const saved = await invoke<{ fileName: string; savedPath: string; sizeBytes: number }>(
+    "log_export_save",
+    { text },
+  );
+  return { fileName: saved.fileName, bytes: saved.sizeBytes, shared: false, savedPath: saved.savedPath };
 }
 
 /** 全局未捕获错误入日志（只记消息与来源，不记堆栈全文防带路径）。 */

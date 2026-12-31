@@ -253,44 +253,169 @@ fn parse_sse_line(line: &str) -> (Option<String>, Option<String>, bool, Option<T
 
 /// 1.0.3：部分中转站把思考以 <think>…</think> 内联进 content（无 reasoning_content），
 /// 必须剥离进 Reasoning 通道，绝不混排进朋友正文。流式跨 chunk 用状态机。
+///
+/// 实机「The 泄漏」：个别模型/中转把英文思考前言（"The user is asking…"）
+/// 无标签直接吐进 content 首段。首段先缓冲判定：命中英文元思考前言模式的
+/// 整段 divert 进 Reasoning（思考气泡可展开看，不进正文气泡）；只是
+/// "The" 碎片时先缓冲不下发，避免碎片先闪成一个小气泡。模式收窄到
+/// 元思考句式，正常英文回复（"The cat…"）判定不中即原样放行。
+const LEAK_PATTERNS: &[&str] = &[
+    "the user is ",
+    "the user wants ",
+    "the user asked ",
+    "the user said ",
+    "the user seems ",
+    "the user has ",
+    "the user just ",
+    "the assistant should ",
+    "the assistant needs ",
+    "the conversation is ",
+    "we need to respond",
+    "we need to reply",
+    "we should respond",
+    "i need to respond",
+    "i need to reply",
+    "let me think",
+    "thinking:",
+    "thinking：",
+    "reasoning:",
+];
+
 #[derive(Default)]
 struct ThinkSplitter {
     in_think: bool,
     pending: String,
+    /// 首段泄漏判定：None=未判定（缓冲中），Some(true)=泄漏段内，
+    /// Some(false)=已判定正文/泄漏段已结束。
+    leak: Option<bool>,
+    leak_buffer: String,
 }
 impl ThinkSplitter {
-    fn feed(&mut self, text: &str) -> (String, String) {
+    /// 缓冲首段判定。返回 Some((content, reasoning)) 表示本片已被缓冲/ divert，
+    /// None 表示放行走正常 think 标签状态机（缓冲已并入 pending）。
+    fn leak_gate(&mut self, text: &str) -> Option<(String, String)> {
+        match self.leak {
+            Some(false) => None,
+            Some(true) => {
+                self.leak_buffer.push_str(text);
+                if let Some(i) = self.leak_buffer.find("\n\n") {
+                    let reasoning = self.leak_buffer[..i].to_string();
+                    let rest = self.leak_buffer[i + 2..].to_string();
+                    self.leak_buffer.clear();
+                    self.leak = Some(false);
+                    let (content, more) = self.feed_normal(&rest);
+                    Some((content, format!("{reasoning}{more}")))
+                } else if self.leak_buffer.len() > 4000 {
+                    // 泄漏段异常长且无段落分隔：先吐 reasoning 防缓冲无界涨
+                    let reasoning = std::mem::take(&mut self.leak_buffer);
+                    Some((String::new(), reasoning))
+                } else {
+                    Some((String::new(), String::new()))
+                }
+            }
+            None => {
+                self.leak_buffer.push_str(text);
+                let head = self.leak_buffer.trim_start().to_lowercase();
+                if LEAK_PATTERNS.iter().any(|p| head.starts_with(p)) {
+                    self.leak = Some(true);
+                    // 已确认泄漏：把缓冲当泄漏段继续走段落判定
+                    let buffered = std::mem::take(&mut self.leak_buffer);
+                    return self.leak_gate(&buffered);
+                }
+                // 仍可能是模式前缀（如只到 "The" / "The user i"）或只有空白：继续缓冲
+                if head.is_empty()
+                    || LEAK_PATTERNS.iter().any(|p| p.starts_with(&head))
+                {
+                    return Some((String::new(), String::new()));
+                }
+                // 判定为正常正文：缓冲放行
+                self.leak = Some(false);
+                let buffered = std::mem::take(&mut self.leak_buffer);
+                let (content, reasoning) = self.feed_normal(&buffered);
+                Some((content, reasoning))
+            }
+        }
+    }
+
+    /// 只扣住可能是标签前缀的尾部（如 "<thi"），其余立即下发——
+    /// 固定扣 6/9 字节会拖慢真流式、把中文尾字压到收尾才出。
+    fn tag_suffix_hold(pending: &str, tags: &[&str]) -> usize {
+        let mut hold = 0;
+        for tag in tags {
+            for k in 1..tag.len() {
+                if pending.ends_with(&tag[..k]) {
+                    hold = hold.max(k);
+                }
+            }
+        }
+        hold
+    }
+
+    fn feed_normal(&mut self, text: &str) -> (String, String) {
         self.pending.push_str(text);
         let mut content = String::new();
         let mut reasoning = String::new();
         loop {
             if self.in_think {
-                if let Some(i) = self.pending.find("</think>") {
+                let close = ["</think>", "</thinking>"]
+                    .iter()
+                    .filter_map(|tag| self.pending.find(tag).map(|i| (i, tag.len())))
+                    .min_by_key(|(i, _)| *i);
+                if let Some((i, tag_len)) = close {
                     reasoning.push_str(&self.pending[..i]);
-                    self.pending.drain(..i + 8);
+                    self.pending.drain(..i + tag_len);
                     self.in_think = false;
                 } else {
-                    let keep = self.pending.len().saturating_sub(7);
-                    let cut = (0..=keep).rev().find(|&i| self.pending.is_char_boundary(i)).unwrap_or(0);
+                    let hold = Self::tag_suffix_hold(&self.pending, &["</think>", "</thinking>"]);
+                    let cut = self.pending.len() - hold;
                     reasoning.push_str(&self.pending[..cut]);
                     self.pending.drain(..cut);
                     break;
                 }
-            } else if let Some(i) = self.pending.find("<think>") {
-                content.push_str(&self.pending[..i]);
-                self.pending.drain(..i + 7);
-                self.in_think = true;
             } else {
-                let keep = self.pending.len().saturating_sub(6);
-                let cut = (0..=keep).rev().find(|&i| self.pending.is_char_boundary(i)).unwrap_or(0);
-                content.push_str(&self.pending[..cut]);
-                self.pending.drain(..cut);
-                break;
+                let open = ["<think>", "<thinking>"]
+                    .iter()
+                    .filter_map(|tag| self.pending.find(tag).map(|i| (i, tag.len())))
+                    .min_by_key(|(i, _)| *i);
+                if let Some((i, tag_len)) = open {
+                    content.push_str(&self.pending[..i]);
+                    self.pending.drain(..i + tag_len);
+                    self.in_think = true;
+                } else {
+                    let hold = Self::tag_suffix_hold(&self.pending, &["<think>", "<thinking>"]);
+                    let cut = self.pending.len() - hold;
+                    content.push_str(&self.pending[..cut]);
+                    self.pending.drain(..cut);
+                    break;
+                }
             }
         }
         (content, reasoning)
     }
+
+    fn feed(&mut self, text: &str) -> (String, String) {
+        if self.leak == Some(false) {
+            return self.feed_normal(text);
+        }
+        self.leak_gate(text).unwrap_or_else(|| self.feed_normal(""))
+    }
     fn finish(&mut self) -> (String, String) {
+        // 首段仍在缓冲/泄漏段未结束：命中模式整段归 reasoning，
+        // 只是 "The" 之类碎片未命中则归正文，不吞字。
+        if self.leak != Some(false) && !self.leak_buffer.is_empty() {
+            let buffered = std::mem::take(&mut self.leak_buffer);
+            let head = buffered.trim_start().to_lowercase();
+            let is_leak = self.leak == Some(true)
+                || LEAK_PATTERNS.iter().any(|p| head.starts_with(p));
+            self.leak = Some(false);
+            if is_leak {
+                let rest = std::mem::take(&mut self.pending);
+                return (String::new(), format!("{buffered}{rest}"));
+            }
+            let (content, reasoning) = self.feed_normal(&buffered);
+            let (tail_c, tail_r) = self.finish();
+            return (format!("{content}{tail_c}"), format!("{reasoning}{tail_r}"));
+        }
         let rest = std::mem::take(&mut self.pending);
         if self.in_think { (String::new(), rest) } else { (rest, String::new()) }
     }
@@ -804,6 +929,33 @@ mod tests {
     }
 
     #[test]
+    fn the_leak_preamble_buffered_into_reasoning_not_content() {
+        // 英文思考前言跨 chunk 泄漏：首段 divert 进 reasoning，正文只剩回复
+        let mut sp = ThinkSplitter::default();
+        let (c1, r1) = sp.feed("The");
+        assert_eq!((c1.as_str(), r1.as_str()), ("", ""), "碎片先缓冲不下发");
+        let (c2, r2) = sp.feed(" user is asking about dinner. I should reply warmly.");
+        let (c3, r3) = sp.feed("\n\n今晚吃火锅吧，我请客。");
+        let (c4, r4) = sp.finish();
+        assert_eq!(format!("{c1}{c2}{c3}{c4}"), "今晚吃火锅吧，我请客。");
+        assert_eq!(
+            format!("{r1}{r2}{r3}{r4}"),
+            "The user is asking about dinner. I should reply warmly."
+        );
+        // 正常英文回复不误伤
+        let mut sp2 = ThinkSplitter::default();
+        let (a1, b1) = sp2.feed("The cat is cute.");
+        let (a2, b2) = sp2.finish();
+        assert_eq!(format!("{a1}{a2}"), "The cat is cute.");
+        assert_eq!(format!("{b1}{b2}"), "");
+        // 只有碎片就结束：归正文不吞字
+        let mut sp3 = ThinkSplitter::default();
+        let _ = sp3.feed("The");
+        let (a3, b3) = sp3.finish();
+        assert_eq!((a3.as_str(), b3.as_str()), ("The", ""));
+    }
+
+    #[test]
     fn stream_body_includes_include_usage() {
         let request = sample_request();
         let body = request_body(&request, true);
@@ -911,9 +1063,15 @@ mod tests {
         while let Ok(delta) = rx.try_recv() {
             deltas.push(delta);
         }
-        // ThinkSplitter 会扣住尾部 6 字节防 <think> 跨 chunk 截断，
-        // 短增量因此合并在 finish 时一次发出；全文必须完整无损。
-        assert_eq!(deltas, vec![ModelDelta::Content("你好".into())]);
+        // 真流式：ThinkSplitter 只扣可能的标签后缀，短增量逐片即时发出；
+        // 全文必须完整无损。
+        assert_eq!(
+            deltas,
+            vec![
+                ModelDelta::Content("你".into()),
+                ModelDelta::Content("好".into())
+            ]
+        );
         assert_eq!(full, "你好");
     }
 
@@ -1275,9 +1433,9 @@ mod tests {
         while let Ok(delta) = rx.try_recv() {
             deltas.push(delta);
         }
-        // ThinkSplitter 扣住尾部 6 字节防 <think> 跨 chunk 截断，断流时未 flush：
-        // 用户已看到前缀即算已出字，这正是不能重试的原因。
-        assert_eq!(deltas, vec![ModelDelta::Content("你好世界呀".into())]);
+        // ThinkSplitter 只扣可能的标签后缀，正文增量立即下发：
+        // 用户已看到正文即算已出字，这正是不能重试的原因。
+        assert_eq!(deltas, vec![ModelDelta::Content("你好世界呀朋友".into())]);
     }
 
     #[tokio::test]

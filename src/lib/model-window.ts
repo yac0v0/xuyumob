@@ -117,18 +117,21 @@ export function windowSourceLabel(source: WindowSource | null): string {
 }
 
 /**
- * 长文判定（1.0.18：长文单气泡不分条，前后端同口径）。
- * 命中任一即长文：正文 ≥160 字 / ≥5 行 / 含块级 Markdown 结构
- * （分隔线、标题、列表、代码围栏）。短闲聊仍按句分条。
- * 后端口径见 crates humanizer::is_long_form，改阈值两处同步。
+ * 长文判定（1.0.18 长文单气泡不分条；实机反馈后收紧，前后端同口径）。
+ * 命中任一即长文：正文 ≥100 字 / ≥3 非空行 / 含段落空行（多段回复）/
+ * 含块级 Markdown 结构（分隔线、标题、列表、代码围栏）。
+ * 短闲聊（单段短句）仍按句分条。后端口径见 crates humanizer::is_long_form，
+ * 改阈值两处同步。
  */
-export const LONG_FORM_MIN_CHARS = 160;
-export const LONG_FORM_MIN_LINES = 5;
+export const LONG_FORM_MIN_CHARS = 100;
+export const LONG_FORM_MIN_LINES = 3;
 
 export function isLongFormReply(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
   if ([...t].length >= LONG_FORM_MIN_CHARS) return true;
+  // 多段回复（段间空行）是长文形态，分条会把段落拆碎
+  if (/\S[ \t]*\n[ \t]*\n[ \t]*\S/.test(t)) return true;
   const lines = t.split("\n");
   if (lines.filter((l) => l.trim() !== "").length >= LONG_FORM_MIN_LINES) return true;
   return lines.some((line) => {
@@ -140,4 +143,29 @@ export function isLongFormReply(text: string): boolean {
       /^([-*+]|\d{1,3}[.)])\s+\S/.test(l)
     );
   });
+}
+
+/**
+ * 上下文窗口（总极限）展示取整：厂商标注两种进制并存——
+ * 128000/200000/1000000 是十进制标注（128K/200K/1M），
+ * 131072/262144 是 1024 进制标注（128K/256K）。按标注来源取整，
+ * 不把 128000 显示成 125K。占用数值仍走 formatTokens 统一口径。
+ */
+export function formatContextWindow(window: number | null | undefined): string {
+  if (window == null || !Number.isFinite(window) || window <= 0) return "—";
+  const units: Array<[number, string]> = [[1_000_000_000, "G"], [1_000_000, "M"], [1_000, "K"]];
+  for (const [base, unit] of units) {
+    if (window >= base) {
+      // 十进制整标注优先：128000→128K、1000000→1M
+      if (window % (base / 10) === 0) {
+        const v = window / base;
+        return `${Number.isInteger(v) ? v : v.toFixed(1).replace(/\.0$/, "")}${unit}`;
+      }
+      // 1024 进制标注：262144→256K、131072→128K
+      const binBase = unit === "K" ? 1024 : unit === "M" ? 1024 * 1024 : 1024 * 1024 * 1024;
+      const v = window / binBase;
+      return `${Number.isInteger(v) ? v : v.toFixed(1).replace(/\.0$/, "")}${unit}`;
+    }
+  }
+  return String(Math.round(window));
 }

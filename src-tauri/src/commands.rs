@@ -281,8 +281,69 @@ pub fn log_tail(state: State<'_, AppState>, max_lines: usize) -> Result<String, 
 }
 
 /// 全量日志导出（设置页「导出日志」）：轮转+当前文件合并，逐行二次打码，
-/// 超 4MiB 只留尾部。前端再拼前端环形缓冲并整体打码后分享/下载。
+/// 超 4MiB 只留尾部。前端再拼前端环形缓冲并整体打码后分享/保存。
 #[tauri::command]
 pub fn log_export(state: State<'_, AppState>) -> Result<String, String> {
     Ok(read_log_export(Path::new(&state.log_dir)))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogExportSaved {
+    pub file_name: String,
+    pub saved_path: String,
+    pub size_bytes: usize,
+}
+
+/// 日志导出保存到本机（实机反馈：WebView 里 blob 下载无落点、报成功却找不到文件）。
+/// 与备份导出同口径：写应用数据目录 exports/，文件名服务端生成防路径穿越，
+/// tmp create_new + sync + rename 原子落盘，导出目录为符号链接时拒绝；
+/// 文本逐行再过一遍打码（前端已打码，这里兜底），回完整路径供界面明示落点。
+#[tauri::command]
+pub fn log_export_save(state: State<'_, AppState>, text: String) -> Result<LogExportSaved, String> {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    if text.len() > MAX_BYTES {
+        return Err("日志导出文本过大，已取消保存".to_string());
+    }
+    let clean = text
+        .lines()
+        .map(sanitize_log_message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = state.data_dir.join("exports");
+    if std::fs::symlink_metadata(&dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("导出目录是符号链接，已拒绝".to_string());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file_name = format!("xuyu-logs-{}.log", xuyu_engine::time::now_ms());
+    let path = dir.join(&file_name);
+    let tmp = dir.join(format!(".{file_name}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let write_result = (|| -> Result<(), String> {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(clean.as_bytes()).map_err(|e| e.to_string())?;
+        f.write_all(b"\n").map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(LogExportSaved {
+        file_name,
+        saved_path: path.to_string_lossy().to_string(),
+        size_bytes: clean.len() + 1,
+    })
 }

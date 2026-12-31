@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { builtinModelWindow, isLongFormReply, resolveModelWindow, windowSourceLabel } from "./model-window";
+import { builtinModelWindow, formatContextWindow, isLongFormReply, resolveModelWindow, windowSourceLabel } from "./model-window";
 
 describe("内置窗口标注表", () => {
   it("精确匹配（大小写不敏感），未收录不猜测", () => {
@@ -42,13 +42,27 @@ describe("长文判定（单气泡不分条）", () => {
     expect(isLongFormReply("")).toBe(false);
   });
 
-  it("≥160 字 / 多行 / 块级 Markdown 算长文", () => {
-    expect(isLongFormReply("话".repeat(160))).toBe(true);
+  it("≥100 字 / 多段 / ≥3 行 / 块级 Markdown 算长文（实机拆泡收紧）", () => {
+    expect(isLongFormReply("话".repeat(100))).toBe(true);
+    expect(isLongFormReply("第一段先说结论。\n\n第二段再展开。")).toBe(true);
+    expect(isLongFormReply("一\n二\n三")).toBe(true);
     expect(isLongFormReply("一\n二\n三\n四\n五")).toBe(true);
     expect(isLongFormReply("前言。\n---\n**结论**在这里。")).toBe(true);
     expect(isLongFormReply("# 标题\n正文。")).toBe(true);
     expect(isLongFormReply("- 第一项\n- 第二项")).toBe(true);
     expect(isLongFormReply("1. 第一项\n2. 第二项")).toBe(true);
     expect(isLongFormReply("```\ncode\n```")).toBe(true);
+  });
+});
+
+describe("窗口取整（总极限展示）", () => {
+  it("十进制标注与 1024 标注都取整到厂商标注值", () => {
+    expect(formatContextWindow(128000)).toBe("128K");
+    expect(formatContextWindow(200000)).toBe("200K");
+    expect(formatContextWindow(1000000)).toBe("1M");
+    expect(formatContextWindow(262144)).toBe("256K");
+    expect(formatContextWindow(131072)).toBe("128K");
+    expect(formatContextWindow(32768)).toBe("32K");
+    expect(formatContextWindow(null)).toBe("—");
   });
 });

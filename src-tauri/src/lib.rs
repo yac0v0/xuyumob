@@ -39,6 +39,7 @@ pub fn run() {
             commands::log_line,
             commands::log_tail,
             commands::log_export,
+            commands::log_export_save,
             commands::system_insets,
             commands::system_set_appearance,
             commands::theme_bg_save,

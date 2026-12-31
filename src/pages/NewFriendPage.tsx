@@ -585,7 +585,19 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 有 {overLimitCount} 条世界书超过上限（单个触发词 20 字 / 内容 500 字），导入后编辑保存前需缩短。
               </p>
             ) : null}
-            {preview.warnings.length > 0 ? (
+            {preview.warnings.length > 3 ? (
+              // 提醒多时折叠汇总成一条可展开（实机反馈：几十条刷屏盖住预览）
+              <details className="accordion" data-testid="p08-preview-warnings">
+                <summary data-testid="p08-preview-warnings-summary">
+                  提醒 {preview.warnings.length} 条（点击展开）
+                </summary>
+                <div role="status">
+                  {preview.warnings.map((w, i) => (
+                    <p className="hint-line" key={`warn-${i}`}>提醒：{w}</p>
+                  ))}
+                </div>
+              </details>
+            ) : preview.warnings.length > 0 ? (
               <div data-testid="p08-preview-warnings" role="status">
                 {preview.warnings.map((w, i) => (
                   <p className="hint-line" key={`warn-${i}`}>提醒：{w}</p>

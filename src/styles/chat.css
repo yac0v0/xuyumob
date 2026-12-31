@@ -1729,3 +1729,56 @@
 .chat-page .chat-topbar__id { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
 .chat-page .chat-topbar__id .chat-topbar__friend { flex: none; min-height: 0; }
 .chat-page .chat-topbar__model { border: none; background: transparent; padding: 0; text-align: left; font-size: 11px; line-height: 14px; color: var(--ink-3, #8a8f98); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ===== 实机三问题+第二遍修复（2026-12-31） ===== */
+/* 末尾消息重叠错位：滚动列子项禁止收缩挤压（flex column 经典 squish），
+   手动贴底滚动接管锚定，关浏览器 scroll anchoring 防末尾跳位叠字 */
+.chat-page .chat-scroll { overflow-anchor: none; scroll-padding-bottom: var(--sp-3); }
+.chat-page .msg-row,
+.chat-page .chat-time-divider,
+.chat-page .chat-load-more,
+.chat-page .msg-pat { flex: 0 0 auto; }
+.chat-page .msg-bubble-wrap > * { flex-shrink: 0; }
+/* 气泡宽度：按内容收宽、上限不溢出；思考折叠时不强制撑满列宽 */
+.chat-page .msg-bubble { width: fit-content; max-width: 100%; box-sizing: border-box; }
+/* 思考行生成中占位：与折叠行同高，reasoning 到达替换不跳版 */
+.chat-page .msg-thinking--placeholder { opacity: 0.55; }
+.chat-page .msg-thinking--placeholder .msg-thinking__toggle { cursor: default; }
+.chat-page .msg-thinking__toggle { min-height: 28px; }
+/* 等待秒数与发送状态小字 */
+.chat-page .msg-wait-secs { font-size: var(--fs-cap); color: var(--ink-3); font-variant-numeric: tabular-nums; margin-left: 6px; white-space: nowrap; }
+.chat-page .typing { display: inline-flex; align-items: center; gap: 4px; }
+.chat-page .msg-send-status { font-size: var(--fs-cap); color: var(--ink-3); padding: 2px 4px; }
+/* 占用条层级：左当前占用为主（加粗深色）、右总极限为辅（弱化），
+   条体抬到消息区之上、输入栏之下，不被气泡/面板盖住 */
+.chat-page .chat-ctxbar { position: relative; z-index: 2; }
+.chat-page .chat-ctxbar__cap { align-items: baseline; }
+.chat-page .chat-ctxbar__text { font-weight: 600; color: var(--ink-2); }
+.chat-page .chat-ctxbar__used { font-size: calc(12px * var(--font-scale, 1)); color: var(--ink); }
+.chat-page .chat-ctxbar__level { opacity: 0.85; }
+.chat-page .chat-ctxbar__track { height: 3px; }
+/* 顶栏档位/截断：模型名可省略，档位后缀永不被截断；名字行可收缩 */
+.chat-page .chat-topbar__id .chat-topbar__friend { min-width: 0; max-width: 100%; }
+.chat-page .chat-topbar__model { display: flex; align-items: baseline; gap: 3px; max-width: 100%; }
+.chat-page .chat-topbar__model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-page .chat-topbar__tier { flex: none; white-space: nowrap; }
+/* 停止按钮：与发送同尺寸圆形，中性深底方块图标（不再整钮危险红），
+   停止中脉冲明示进行态 */
+.chat-page .send-button--stop {
+  background: var(--ink);
+  color: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.chat-page .send-button--stop:active { opacity: 0.8; }
+.chat-page .send-button--stop.is-stopping,
+.chat-page .send-button--stop:disabled {
+  background: var(--surface-2);
+  color: var(--ink-3);
+  animation: stop-pulse 0.9s ease-in-out infinite;
+}
+@keyframes stop-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-page .send-button--stop.is-stopping { animation: none; }
+}
+/* 头像引导（空会话一行小字，不占常驻位） */
+.chat-page .chat-empty__guide { margin-top: 10px; opacity: 0.8; }

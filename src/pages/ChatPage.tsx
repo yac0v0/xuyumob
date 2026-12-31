@@ -54,7 +54,7 @@ import {
 } from "../lib/presence";
 import { STICKERS, stickerDataUrl } from "../lib/stickers";
 import { fmtTime, plainTextPreview, renderRich, retryHintText } from "../lib/chat-format";
-import { isLongFormReply, resolveModelWindow, windowSourceLabel } from "../lib/model-window";
+import { formatContextWindow, isLongFormReply, resolveModelWindow, windowSourceLabel } from "../lib/model-window";
 import { THINKING_EFFORT_OPTIONS, normalizeThinkingEffort, supportsThinkingEffort, thinkingEffortLabel, type ThinkingEffort } from "../lib/thinkingEffort";
 import type { ModelBinding } from "../lib/api";
 import { m9Api } from "../lib/api";
@@ -263,6 +263,30 @@ function toBubble(row: ChatMessageRow): Bubble {
   return { row, chunks: [row.content], thinking, quote, attach: parseAttachMeta(row.meta) };
 }
 
+/** 孤儿标点段（存量分条行整段只有标点/闭合符号）：并回上一段，不独立成泡。 */
+export function isOrphanPunctuation(text: string): boolean {
+  const t = text.trim();
+  return t.length > 0 && /^[。！？!?…~～、，,；;：:”’"'）)】\]》>」』\s]+$/.test(t);
+}
+
+/** 空段过滤 + 孤儿标点并回上一段（流式/存量共用，绝不渲染空/碎气泡）。 */
+export function cleanBubbleChunks(chunks: string[]): string[] {
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    if (!chunk.trim()) continue;
+    if (isOrphanPunctuation(chunk) && out.length > 0) {
+      out[out.length - 1] += chunk;
+      continue;
+    }
+    out.push(chunk);
+  }
+  if (out.length > 1 && isOrphanPunctuation(out[0])) {
+    out[1] = out[0] + out[1];
+    out.shift();
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // 消息气泡
 // ---------------------------------------------------------------------------
@@ -441,7 +465,7 @@ const MessageBubble = memo(function MessageBubble({
       )}
       <div
         className="msg-bubble-wrap"
-        style={isGroupFirst && groupThinking && showThinking ? { width: "min(72vw, 420px)" } : undefined}
+        style={isGroupFirst && groupThinking && showThinking && thinkOpen ? { width: "min(72vw, 420px)" } : undefined}
       >
         {row.contentType === "emoji" ? quoteEl : null}
         {isGroupFirst && groupThinking && showThinking ? (
@@ -525,12 +549,15 @@ const MessageBubble = memo(function MessageBubble({
               </span>
             </div>
           </>
+        ) : cleanBubbleChunks(bubble.chunks).length === 0 ? (
+          // 空正文（如失败占位行）不渲染空气泡，引用/meta 照常显示
+          quoteEl
         ) : (
-          bubble.chunks.map((chunk, ci) => (
+          cleanBubbleChunks(bubble.chunks).map((chunk, ci) => (
             <div
               className={`msg-bubble ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
               key={`${row.id}-chunk-${ci}`}
-              style={isGroupFirst && groupThinking && showThinking ? { alignSelf: "stretch" } : undefined}
+              style={isGroupFirst && groupThinking && showThinking && thinkOpen ? { alignSelf: "stretch" } : undefined}
             >
               {ci === 0 ? quoteEl : null}
               {chunk.startsWith(FRIEND_CARD_PREFIX) ? (
@@ -548,6 +575,9 @@ const MessageBubble = memo(function MessageBubble({
           ))
         )}
         <div className="msg-meta">
+          {mine && row.status === "sending" ? (
+            <span className="msg-send-status" data-testid={`msg-sending-${row.id}`} role="status">发送中…</span>
+          ) : null}
           {isGroupLast && !timeShown ? <span className="msg-time">{fmtTime(row.createdAt)}</span> : null}
           {row.status === "stopped" ? (
             <span className="msg-stopped" data-testid={`stopped-${row.id}`}>
@@ -577,7 +607,7 @@ const MessageBubble = memo(function MessageBubble({
           {!mine && isGroupLast && showUsage && row.status === "done" && row.usageTotal != null ? (
             <button type="button" className="msg-usage pressable" data-testid={`msg-usage-${row.id}`}
               aria-label={`本条消耗 ${formatTokens(row.usageTotal)} Token，查看用量明细`} onClick={() => onUsageClick(row)}>
-              本条消耗 <span className="num-roll">{formatTokens(row.usageTotal)}</span> Token ›
+              本条消耗 <span className="num-roll">{formatTokens(row.usageTotal)}</span> Token{row.usageInput != null && row.usageOutput != null ? <>（输入 <span className="num-roll">{formatTokens(row.usageInput)}</span> · 输出 <span className="num-roll">{formatTokens(row.usageOutput)}</span>）</> : null} ›
             </button>
           ) : null}
         </div>
@@ -681,6 +711,14 @@ export function ChatPage({
   // P14（M4 审计① P1）：「分条回复节奏」消费——分条按 pace 间隔逐条呈现，最后一条实时打字。
   const [revealCount, setRevealCount] = useState(0);
   const [streamReasoning, setStreamReasoning] = useState("");
+  // 流式思考默认折叠（与落库思考同口径），点开看真实 reasoning
+  const [streamThinkOpen, setStreamThinkOpen] = useState(false);
+  // 流式 usage 实时占用：usage 事件一到即更新占用条左数，不等 finished 落库
+  const [liveUsage, setLiveUsage] = useState<{ input: number; output: number; total: number } | null>(null);
+  // 最终分条 replace 已到达标记：短回复不再按首片碎片缓冲
+  const [streamFinal, setStreamFinal] = useState(false);
+  // 生成等待秒数（typing/思考占位行显示，缓冲期间不干等）
+  const [waitSecs, setWaitSecs] = useState(0);
   // 退避重试提示（引擎 retry 事件）：typing 区状态行，正文/思考到达即清
   const [retryHint, setRetryHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -837,6 +875,14 @@ export function ChatPage({
   useEffect(() => {
     streamBubblesRef.current = streamBubbles;
   }, [streamBubbles]);
+  // 等待秒数：busy 起每秒跳一格（typing/思考占位行显示），结束归零
+  useEffect(() => {
+    if (!busy) { setWaitSecs(0); return; }
+    const started = Date.now();
+    setWaitSecs(0);
+    const timer = setInterval(() => setWaitSecs(Math.floor((Date.now() - started) / 1000)), 500);
+    return () => clearInterval(timer);
+  }, [busy]);
   const restoredRef = useRef(false);
 
   // 审计⑧（M3）：切换会话时重置草稿恢复标志，防串会话。
@@ -1225,6 +1271,9 @@ export function ChatPage({
     // M5 修复轮 P1-34：切会话重置流状态/去重集，防上一会话残留串话。
     setStreamBubbles([]);
     setStreamReasoning("");
+    setStreamThinkOpen(false);
+    setStreamFinal(false);
+    setLiveUsage(null);
     setRetryHint(null);
     setRevealCount(0);
     seenChunksRef.current = new Set();
@@ -1235,11 +1284,22 @@ export function ChatPage({
         setRetryHint(retryHintText(e.retry));
         return;
       }
-      // M5 修复轮 P1-34：同片重复投递（重复订阅/事件重发）去重——幻影重复文本。
-      if (e.chunkId) {
-        if (seenChunksRef.current.has(e.chunkId)) return;
-        seenChunksRef.current.add(e.chunkId);
+      // 流式 usage 实时消费：占用条左数立即更新（真用量，不估算），
+      // 先于去重处理，usage 事件不被同 chunkId 吞掉。
+      if (e.usage) {
+        setLiveUsage({
+          input: e.usage.prompt_tokens,
+          output: e.usage.completion_tokens,
+          total: e.usage.total_tokens,
+        });
       }
+      // 真流式去重：chunkId 是整轮消息 id（所有 delta 共用），只按它去重
+      // 会吞掉首片之后全部增量（实机流式只剩首字/思考展开/usage 不更新）。
+      // 改复合键去重重复投递的同一事件，不同 delta 全部放行；
+      // 偶发同文连续 delta 被吞也会被最终 replace 分条纠正。
+      const dedupKey = `${e.chunkId}|${e.index}|${e.replace ? 1 : 0}|${e.content}|${e.reasoning ?? ""}`;
+      if (seenChunksRef.current.has(dedupKey)) return;
+      seenChunksRef.current.add(dedupKey);
       setRetryHint(null);
       if (e.reasoning) {
         // 思考流总量上限：只保留尾部 4000 字（展示只取尾部），防超长思考撑爆内存/渲染。
@@ -1247,6 +1307,9 @@ export function ChatPage({
         setStreamReasoning((prev) => (prev + chunk).slice(-4000));
         return;
       }
+      // 空内容事件（首字信号/usage-only）不进气泡，防空泡
+      if (!e.content && !e.replace) return;
+      if (e.replace) setStreamFinal(true);
       setStreamBubbles((prev) => {
         const next = [...prev];
         while (next.length <= (e.replace ? e.index : 0)) next.push("");
@@ -1259,10 +1322,12 @@ export function ChatPage({
       if (e.friendId !== friendId) return;
       setBusy(false);
       setRetryHint(null);
+      setStreamThinkOpen(false);
+      setStreamFinal(false);
       // M5 修复轮 P1-34：停止保留部分输出并落占位行（旧 reload 把停止瞬间的流式
       // 输出冲掉、且无任何「已停止」标识）。
       if (e.status === "stopped") {
-        const kept = streamBubblesRef.current.filter((p) => p);
+        const kept = cleanBubbleChunks(streamBubblesRef.current);
         setStreamBubbles([]);
         setStreamReasoning("");
         const stamp = Date.now();
@@ -1504,7 +1569,8 @@ export function ChatPage({
         // 与落库形态一致：正文纯文本，引用走 meta.quote（气泡内引用块渲染）
         content: text,
         contentType: "text",
-        status: "done",
+        // 用户发送状态：乐观气泡先「发送中…」，后端受理后转 done 去掉状态行
+        status: "sending",
         replyGroupId: null,
         usageInput: null,
         usageOutput: null,
@@ -1523,6 +1589,8 @@ export function ChatPage({
       // M9③：引用原消息 id/作者随发送传后端，落 meta.quoteId/quoteRole，
       // 跳转精确匹配、原消息删除后后端补 quoteDeleted 标记。
       await chatApi.send(friendId, text, quoteText ?? undefined, quoteTargetId, quoteTargetRole);
+      // 已受理：发送状态行撤下（落库行 finished 时整列刷新同口径）
+      setBubbles((prev) => prev.map((b) => (b.row.id === optimisticId ? { ...b, row: { ...b.row, status: "done" } } : b)));
       if (clearInput) {
         setTempChips(new Set());
         tempChipTextsRef.current.clear();
@@ -1861,6 +1929,13 @@ export function ChatPage({
         break;
       }
     }
+    // 流式 usage 实时优先：本轮 usage 一到，占用左数立即换新（不等落库）；
+    // 落库行 usage 与之同源，finished 后数值不变、无跳变。
+    if (liveUsage) {
+      used = liveUsage.input;
+      output = liveUsage.output;
+      total = liveUsage.total;
+    }
     const resolved = resolveModelWindow({ model: init?.model, stored: init?.contextWindow });
     const state: "never" | "no-usage" | "stopped" | "failed" | "ok" =
       used != null ? "ok" : !hasAssistant ? "never" : lastAssistantStatus === "stopped" ? "stopped" : lastAssistantStatus === "failed" ? "failed" : "no-usage";
@@ -1872,76 +1947,113 @@ export function ChatPage({
       window: resolved.window,
       windowSource: resolved.source,
     };
-  }, [bubbles, init, friendId]);
+  }, [bubbles, init, friendId, liveUsage]);
 
-  // 长文单气泡（1.0.18）：后端新回复长文不再分条落库；存量已分条的长文组
-  // 前端合并为一个气泡展示（正文按原分片拼接还原，复制得全文原文）。
-  // 短闲聊分条组保持逐条。合并组 meta/usage 取组末行、思考取组内任一行。
+  // 长文单气泡（1.0.18，实机拆泡后收紧）：后端新回复长文不再分条落库；
+  // 存量已分条的长文组前端合并为一个气泡展示（正文按原分片拼接还原，
+  // 复制得全文原文）。短闲聊分条组保持逐条。空段行一律不展示、
+  // 孤儿标点行并入整组（触发整组合并，不独立成碎泡）。
+  // 合并组 meta/usage 取组末行、思考取组内任一行。
   const displayBubbles = useMemo(() => {
-    // 批次B#13：一遍预计算组首/组尾/组思考索引。原 isGroupFirst/Last
-    // 每气泡全扫 bubbles、渲染内再 bubbles.find，长聊天 O(n²)。
-    // 语义与原函数一致：组首=同 replyGroupId 首次出现，组尾=末次出现，
-    // 组思考=组内首个带 thinking 的行（无组时按自身 id）。
-    const firstIdx = new Map<string, number>();
-    const lastIdx = new Map<string, number>();
+    // 批次B#13：一遍预计算组思考索引（组首/组尾按过滤后行重算）。
     const groupThink = new Map<string, string>();
-    bubbles.forEach((x, xi) => {
+    bubbles.forEach((x) => {
       const g = x.row.replyGroupId;
       if (g) {
-        if (!firstIdx.has(g)) firstIdx.set(g, xi);
-        lastIdx.set(g, xi);
         if (x.thinking && !groupThink.has(g)) groupThink.set(g, x.thinking);
       } else if (x.thinking) groupThink.set(x.row.id, x.thinking);
     });
-    const meta = (b: Bubble, i: number) => {
-      const g = b.row.replyGroupId;
-      return {
-        groupFirst: !g || firstIdx.get(g) === i,
-        groupLast: !g || lastIdx.get(g) === i,
-        groupThinking: groupThink.get(g ?? b.row.id) ?? null,
-      };
-    };
-    const out: Array<{ bubble: Bubble; ids: string[]; merged: boolean; index: number;
-      groupFirst: boolean; groupLast: boolean; groupThinking: string | null }> = [];
+    type DisplayItem = { bubble: Bubble; ids: string[]; merged: boolean; index: number;
+      groupFirst: boolean; groupLast: boolean; groupThinking: string | null };
+    const out: DisplayItem[] = [];
+    const isEmptyText = (b: Bubble) =>
+      (!b.row.contentType || b.row.contentType === "text") && !b.attach && !b.row.content.trim();
     for (let i = 0; i < bubbles.length; i++) {
       const b = bubbles[i];
       const gid = b.row.replyGroupId;
-      if (gid && b.row.role === "assistant" && b.row.contentType === "text" && !b.attach) {
+      if (gid && b.row.role === "assistant" && (!b.row.contentType || b.row.contentType === "text") && !b.attach) {
         let j = i;
         while (
           j + 1 < bubbles.length &&
           bubbles[j + 1].row.replyGroupId === gid &&
           bubbles[j + 1].row.role === "assistant" &&
-          bubbles[j + 1].row.contentType === "text" &&
+          (!bubbles[j + 1].row.contentType || bubbles[j + 1].row.contentType === "text") &&
           !bubbles[j + 1].attach
         ) j++;
-        if (j > i) {
-          const group = bubbles.slice(i, j + 1);
-          const joined = group.map((x) => x.row.content).join("");
-          if (isLongFormReply(joined)) {
+        const group = bubbles.slice(i, j + 1);
+        const nonEmpty = group.filter((x) => x.row.content.trim());
+        const thinking = group.find((x) => x.thinking)?.thinking ?? groupThink.get(gid) ?? null;
+        // 整组皆空：done 且无思考/引用直接不展示（空泡）；失败/思考占位保留一行
+        if (nonEmpty.length === 0) {
+          const keep = group.some((x) => x.row.status !== "done") || thinking || group[0].quote;
+          if (keep) {
             const last = group[group.length - 1];
             out.push({
-              ...meta(b, i),
-              bubble: {
-                row: { ...last.row, id: b.row.id, content: joined, createdAt: b.row.createdAt },
-                chunks: [joined],
-                thinking: group.find((x) => x.thinking)?.thinking ?? null,
-                quote: b.quote,
-                attach: null,
-              },
-              ids: group.map((x) => x.row.id),
-              merged: true,
-              index: i,
+              bubble: { row: { ...last.row, id: group[0].row.id, content: "", createdAt: group[0].row.createdAt },
+                chunks: [""], thinking, quote: group[0].quote, attach: null },
+              ids: group.map((x) => x.row.id), merged: group.length > 1, index: i,
+              groupFirst: true, groupLast: true, groupThinking: thinking,
             });
-            i = j;
-            continue;
           }
+          i = j;
+          continue;
         }
+        const joined = nonEmpty.map((x) => x.row.content).join("");
+        const hasOrphan = nonEmpty.some((x) => isOrphanPunctuation(x.row.content));
+        if (isLongFormReply(joined) || hasOrphan || nonEmpty.length === 1) {
+          const last = group[group.length - 1];
+          out.push({
+            bubble: {
+              row: { ...last.row, id: nonEmpty[0].row.id, content: joined, createdAt: nonEmpty[0].row.createdAt },
+              chunks: [joined],
+              thinking,
+              quote: nonEmpty[0].quote,
+              attach: null,
+            },
+            ids: group.map((x) => x.row.id),
+            merged: group.length > 1,
+            index: i,
+            groupFirst: true,
+            groupLast: true,
+            groupThinking: thinking,
+          });
+          i = j;
+          continue;
+        }
+        // 短闲聊分条：逐条展示（空段已过滤，组首/组尾按过滤后行）
+        nonEmpty.forEach((x, xi) => {
+          out.push({
+            bubble: x, ids: [x.row.id], merged: false, index: i + xi,
+            groupFirst: xi === 0, groupLast: xi === nonEmpty.length - 1,
+            groupThinking: xi === 0 ? thinking : null,
+          });
+        });
+        i = j;
+        continue;
       }
-      out.push({ ...meta(b, i), bubble: b, ids: [b.row.id], merged: false, index: i });
+      // 无组空文本行（done、无引用/思考）不展示，防空气泡
+      if (isEmptyText(b) && b.row.status === "done" && !b.quote && !b.thinking) continue;
+      out.push({
+        bubble: b, ids: [b.row.id], merged: false, index: i,
+        groupFirst: true, groupLast: true,
+        groupThinking: groupThink.get(b.row.id) ?? null,
+      });
     }
     return out;
   }, [bubbles]);
+
+  // 流式首片碎片缓冲：「The」/「J」等英文碎片或半截 think 标签先不闪成
+  // 小气泡，等下一片判定（后端泄漏缓冲同口径）；最终分条到达后不缓冲。
+  const streamJoinedText = streamBubbles.join("");
+  const streamBuffered =
+    busy && !streamFinal && streamJoinedText.trim().length > 0 &&
+    (/^[A-Za-z]{1,3}$/.test(streamJoinedText.trim()) || /^<\/?[A-Za-z]*$/.test(streamJoinedText.trim()));
+  const streamVisibleChunks = cleanBubbleChunks(streamBubbles);
+  const showStreamRow =
+    !streamBuffered &&
+    ((streamReasoning && showThinkingOn) || streamVisibleChunks.length > 0);
+  const showTypingRow =
+    busy && !showStreamRow && (streamBuffered || streamVisibleChunks.length === 0);
 
   if (!init) {
     // 同构骨架：顶栏+气泡+输入胶囊原位占位（与 lazy fallback 同形状，不二次闪变）
@@ -2051,10 +2163,10 @@ export function ChatPage({
             <button type="button" className="chat-topbar__model pressable" data-testid="chat-thinking-entry"
               aria-label={`思考档位${thinkingEffortLabel(normalizeThinkingEffort(binding?.thinkingEffort ?? init.thinkingEffort))}，点按切换`}
               onClick={() => setThinkingOpen(true)}>
-              {init.model} · 思考{thinkingEffortLabel(normalizeThinkingEffort(binding?.thinkingEffort ?? init.thinkingEffort))}
+              <span className="chat-topbar__model-name">{init.model}</span><span className="chat-topbar__tier">· 思考{thinkingEffortLabel(normalizeThinkingEffort(binding?.thinkingEffort ?? init.thinkingEffort))}</span>
             </button>
           ) : (
-            <span className="chat-topbar__model" data-testid="chat-model-name">{init.model}</span>
+            <span className="chat-topbar__model" data-testid="chat-model-name"><span className="chat-topbar__model-name">{init.model}</span></span>
           )
         )}
         </div>
@@ -2113,6 +2225,9 @@ export function ChatPage({
             ) : (
               <p className="chat-empty__hint">还没有消息，和 {friendDisplay} 打个招呼吧</p>
             )}
+            <p className="chat-empty__hint chat-empty__guide" data-testid="chat-avatar-guide">
+              点朋友头像看详情，双击头像拍一拍
+            </p>
           </div>
         ) : null}
         {displayBubbles.map(({ bubble: b, ids, merged, groupFirst, groupLast, groupThinking }, di) => {
@@ -2171,10 +2286,10 @@ export function ChatPage({
             </div>
           );
         })}
-        {(streamReasoning && showThinkingOn) || streamBubbles.length > 0 ? (
+        {showStreamRow ? (
           <div
             className="msg-row msg-row--no-select msg-row--friend"
-            data-testid={streamBubbles.length > 0 ? "stream-bubble" : "stream-thinking"}
+            data-testid={streamVisibleChunks.length > 0 ? "stream-bubble" : "stream-thinking"}
             aria-live="off"
           >
             {init.avatar ? (
@@ -2184,25 +2299,39 @@ export function ChatPage({
             )}
             <div
               className="msg-bubble-wrap"
-              style={streamReasoning && showThinkingOn ? { width: "min(72vw, 420px)" } : undefined}
+              style={streamReasoning && showThinkingOn && streamThinkOpen ? { width: "min(72vw, 420px)" } : undefined}
             >
               {streamReasoning && showThinkingOn ? (
-                <div className="msg-thinking msg-thinking--streaming">
-                  <div className="msg-thinking__body">{renderRich(streamReasoning.slice(-400))}</div>
+                // 流式思考默认折叠（占位行高与落库思考行一致，防抖不跳版），
+                // 点开看真实 reasoning 全文（不再只露尾部 400 字）
+                <div className="msg-thinking msg-thinking--streaming" data-testid="stream-thinking-toggle">
+                  <button
+                    type="button"
+                    className="msg-thinking__toggle pressable"
+                    aria-expanded={streamThinkOpen}
+                    onClick={() => setStreamThinkOpen((v) => !v)}
+                  >
+                    <Icon name={streamThinkOpen ? "chevron-down" : "chevron-right"} size={14} />
+                    模型思考
+                    {busy && streamVisibleChunks.length === 0 ? (
+                      <span className="msg-wait-secs" data-testid="chat-wait-seconds">· 等待 {waitSecs}s</span>
+                    ) : null}
+                  </button>
+                  {streamThinkOpen ? <div className="msg-thinking__body">{renderRich(streamReasoning)}</div> : null}
                 </div>
               ) : null}
-              {streamBubbles.length > 0
+              {streamVisibleChunks.length > 0
                 ? (() => {
-                    const joined = streamBubbles.join("");
-                    // 长文流式单气泡（不按分条节奏逐条冒）；短回复保持分条呈现
-                    const chunks = isLongFormReply(joined)
-                      ? [joined]
-                      : streamBubbles.slice(0, Math.min(revealCount + 1, streamBubbles.length));
+                    // 长文流式单气泡（不按分条节奏逐条冒）；短回复保持分条呈现；
+                    // 空段/孤儿标点已由 cleanBubbleChunks 过滤合并
+                    const chunks = isLongFormReply(streamJoinedText)
+                      ? cleanBubbleChunks([streamJoinedText])
+                      : streamVisibleChunks.slice(0, Math.min(revealCount + 1, streamVisibleChunks.length));
                     return chunks.map((chunk, ci) => (
                       <div
                         className="msg-bubble msg-bubble--friend"
                         key={`stream-${ci}-${chunk.slice(0, 24)}`}
-                        style={streamReasoning && showThinkingOn ? { alignSelf: "stretch" } : undefined}
+                        style={streamReasoning && showThinkingOn && streamThinkOpen ? { alignSelf: "stretch" } : undefined}
                       >
                         {renderRich(chunk)}
                         {ci === chunks.length - 1 ? <span className="msg-cursor" aria-hidden="true" /> : null}
@@ -2213,8 +2342,9 @@ export function ChatPage({
             </div>
           </div>
         ) : null}
-        {/* M8：生成中且尚无流式内容 → typing 三点气泡（Demo .typing） */}
-        {busy && streamBubbles.length === 0 && (!streamReasoning || !showThinkingOn) ? (
+        {/* 生成中尚无可见流式内容 → typing 三点 + 等待秒数；
+            开思考展示时先占思考行高，reasoning 到达换成折叠行不跳版（防抖） */}
+        {showTypingRow ? (
           <div className="msg-row msg-row--no-select msg-row--friend" data-testid={retryHint ? "chat-retry-hint" : "chat-typing"} aria-live="polite" role="status">
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
@@ -2222,6 +2352,14 @@ export function ChatPage({
               <MsgAvatarPlaceholder name={friendDisplay} />
             )}
             <div className="msg-bubble-wrap">
+              {showThinkingOn && !retryHint ? (
+                <div className="msg-thinking msg-thinking--placeholder" data-testid="stream-thinking-placeholder" aria-hidden="true">
+                  <span className="msg-thinking__toggle">
+                    <Icon name="chevron-right" size={14} />
+                    模型思考
+                  </span>
+                </div>
+              ) : null}
               {retryHint ? (
                 <span className="msg-bubble msg-bubble--friend" role="status">{retryHint}</span>
               ) : (
@@ -2229,6 +2367,7 @@ export function ChatPage({
                   <span className="typing__dot" />
                   <span className="typing__dot" />
                   <span className="typing__dot" />
+                  <span className="msg-wait-secs" data-testid="chat-wait-seconds">等待 {waitSecs}s</span>
                 </span>
               )}
             </div>
@@ -2317,9 +2456,19 @@ export function ChatPage({
             }}
           />
         </span>
+        {/* 定版：左=当前聊天占用（流式 usage 实时更新），右=总极限（窗口取整） */}
         <span className="chat-ctxbar__cap">
-          <span className="chat-ctxbar__text">
-            上下文占用
+          <span className="chat-ctxbar__text" data-testid="chat-ctxbar-current">
+            上下文占用{" "}
+            {contextEstimate.used == null
+              ? contextEstimate.state === "never"
+                ? "发送后显示"
+                : contextEstimate.state === "stopped"
+                  ? "已停止，未返回用量"
+                  : contextEstimate.state === "failed"
+                    ? "生成失败，未返回用量"
+                    : "服务商未返回用量"
+              : <><span className="num-roll chat-ctxbar__used">{formatTokens(contextEstimate.used)}</span>{contextEstimate.window ? <> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : " Token"}</>}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
               ? " · 建议压缩"
               : ""}
@@ -2332,18 +2481,11 @@ export function ChatPage({
                   ? " chat-ctxbar__level--warn"
                   : ""
             }`}
+            data-testid="chat-ctxbar-limit"
           >
-            {contextEstimate.used == null
-              ? contextEstimate.state === "never"
-                ? "发送后显示"
-                : contextEstimate.state === "stopped"
-                  ? "已停止，未返回用量"
-                  : contextEstimate.state === "failed"
-                    ? "生成失败，未返回用量"
-                    : "服务商未返回用量"
-              : contextEstimate.window
-                ? <>上轮输入 <span className="num-roll">{formatTokens(contextEstimate.used)}</span> · 窗口 <span className="num-roll">{formatTokens(contextEstimate.window)}</span> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</>
-                : <>上轮输入 <span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token · 窗口未知</>}
+            {contextEstimate.window
+              ? <>总极限 <span className="num-roll">{formatContextWindow(contextEstimate.window)}</span></>
+              : "总极限未知"}
           </span>
         </span>
       </button>
@@ -2409,9 +2551,9 @@ export function ChatPage({
         {busy ? (
           <button
             type="button"
-            className="send-button send-button--stop pressable"
+            className={`send-button send-button--stop pressable${stopping ? " is-stopping" : ""}`}
             disabled={stopping}
-            aria-label="停止生成"
+            aria-label={stopping ? "正在停止" : "停止生成"}
             onClick={() => void stopGen()}
             data-testid="chat-stop"
           >
@@ -2710,7 +2852,7 @@ export function ChatPage({
       {settingsOpen ? (
         <Sheet onClose={() => setSettingsOpen(false)} title={<>聊天设置</>} tall>
             <p className="sheet__hint">
-              绑定模型 {init.model ?? "未绑定"}（上下文窗口 {contextEstimate.window != null ? <><span className="num-roll">{formatTokens(contextEstimate.window)}</span> · {windowSourceLabel(contextEstimate.windowSource)}</> : "未知"}）
+              绑定模型 {init.model ?? "未绑定"}（上下文窗口 {contextEstimate.window != null ? <><span className="num-roll">{formatContextWindow(contextEstimate.window)}</span> · {windowSourceLabel(contextEstimate.windowSource)}</> : "未知"}）
             </p>
             <div className="chat-setting-links">
               <button type="button" className="ghost-button pressable" data-testid="chat-setting-memory"
@@ -2853,7 +2995,7 @@ export function ChatPage({
                 分层只查当前朋友。总数以服务商真实 usage 为准，分层为后端粗估。 */}
             <ul className="usage-list" data-testid="usage-detail">
               <li data-testid="usage-total-row">
-                总数（上轮输入，真实用量）：
+                当前占用（真实用量，流式 usage 实时更新）：
                 {contextEstimate.used != null
                   ? <><span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token</>
                   : contextEstimate.state === "never"
@@ -2864,7 +3006,7 @@ export function ChatPage({
                         ? "生成失败，未返回用量"
                         : "服务商未返回用量"}
                 {contextEstimate.window
-                  ? <> · 窗口 <span className="num-roll">{formatTokens(contextEstimate.window)}</span>（{windowSourceLabel(contextEstimate.windowSource)}）{contextEstimate.used != null ? <> · 占 <span className="num-roll">{Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : null}</>
+                  ? <> · 总极限 <span className="num-roll">{formatContextWindow(contextEstimate.window)}</span>（{windowSourceLabel(contextEstimate.windowSource)}）{contextEstimate.used != null ? <> · 占 <span className="num-roll">{Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : null}</>
                   : " · 窗口未知（服务商未标注、内置标注表未收录）"}
               </li>
             </ul>
@@ -2879,7 +3021,7 @@ export function ChatPage({
               <li>三项合计（估算{ctxUsage?.fromLastRound ? "，按最近一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}</li>
             </ul>
             <p className="sheet__hint">
-              占用按上轮输入计，本轮回复会在下一轮计入。分层是后端粗估，只作占比参考；
+              占用条左数是当前占用（本轮 usage 到达即实时更新），右数是总极限。分层是后端粗估，只作占比参考；
               总数只来自接口真实用量，不做本地估算。超过 70% 变黄、90% 变红并提示压缩。
               {formatTokens(memoryBudget)} 只管记忆注入，人设、提示词包、历史另行计入。
             </p>

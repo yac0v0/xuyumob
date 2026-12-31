@@ -10,6 +10,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { appInfo, logTail, updateApi, type AppInfoView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
+import { LogExportSheet } from "../components/LogExportSheet";
 
 // 更新清单真源由 Rust update_check 维护（xuyu.lxi.be 镜像 + 仓库 raw 兜底），前端不留副本常量。
 
@@ -65,6 +66,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
   const [info, setInfo] = useState<AppInfoView | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [diagLog, setDiagLog] = useState("");
+  const [showLogExport, setShowLogExport] = useState(false);
 
   // M4 审计②：版本/构建/数据格式版本由 Rust 构建注入读取，禁手写常量。
   useEffect(() => {
@@ -262,6 +264,10 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
 
         <h3 className="section-title">运行日志</h3>
         <div className="detail-actions">
+          <button type="button" className="ghost-button" data-testid="p15-export-logs"
+            onClick={() => setShowLogExport(true)}>
+            导出日志（可选分享 / 保存到本机）
+          </button>
           <button type="button" className="ghost-button" data-testid="p15-log-load"
             onClick={() => { void logTail().then(setDiagLog).catch(() => setDiagLog("日志读取失败")); }}>
             查看最近日志（内联，已脱敏）
@@ -316,6 +322,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           <p className="field-note">完整许可文本见各开源项目仓库。</p>
         </Sheet>
       ) : null}
+      {showLogExport ? <LogExportSheet onClose={() => setShowLogExport(false)} /> : null}
       {/* M4 审计②：诊断信息复制前先弹预览，明示全部内容再复制 */}
       {diagOpen ? (
         <Sheet onClose={() => setDiagOpen(false)} testId="p15-diag-dialog" title={<>诊断信息预览</>}>
