@@ -1005,6 +1005,19 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             {advancedOpen.worldbook ? (
               <div data-testid="p07-worldbook">
                 <p className="hint-line">对话里出现触发词时，这条设定才注入，平时不占 Token。单个触发词最多 20 字，条目内容最多 500 字。</p>
+                {lorebook.length > 0 ? (
+                  <button
+                    type="button"
+                    className="worldbook-add worldbook-add--block"
+                    disabled={lorebook.every((e) => e.constant && e.enabled)}
+                    onClick={() => setLorebook((list) => list.map((x) => ({ ...x, constant: true, enabled: true })))}
+                    data-testid="p07-wb-all-constant"
+                  >
+                    {lorebook.every((e) => e.constant && e.enabled)
+                      ? `已全部常驻（${lorebook.length} 条，每轮全注入）`
+                      : `一键全部常驻开启（${lorebook.filter((e) => e.constant).length}/${lorebook.length} 已常驻，每轮全注入占 Token）`}
+                  </button>
+                ) : null}
                 {lorebook.length === 0 ? (
                   <div className="worldbook-empty" data-testid="p07-worldbook-empty">
                     <p className="worldbook-empty__title">还没有世界书条目</p>

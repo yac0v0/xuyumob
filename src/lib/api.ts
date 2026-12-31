@@ -156,6 +156,19 @@ export interface LorebookInput {
   constant: boolean;
 }
 
+/** 后端旧版回 isConstant（is_constant 的 camelCase），前端读 constant：
+ * 不归一化则常驻开关保存后重进页面必丢、再保存还会把库里写回 false。 */
+export function hydrateLorebook(raw: Array<Partial<LorebookInput> & { isConstant?: boolean }> | null | undefined): LorebookInput[] {
+  return (raw ?? []).map((e) => ({
+    id: e.id ?? null,
+    title: e.title ?? "",
+    keywords: e.keywords ?? [],
+    content: e.content ?? "",
+    enabled: e.enabled ?? true,
+    constant: e.constant ?? e.isConstant ?? false,
+  }));
+}
+
 export interface FriendInput {
   id?: string | null;
   name: string;
@@ -537,7 +550,7 @@ export const api = {
     if (!raw) return null;
     return {
       full: hydrateFriend(raw.full),
-      lorebook: (raw.lorebook ?? []).map((e) => ({ ...e, id: e.id ?? null })),
+      lorebook: hydrateLorebook(raw.lorebook),
       modelBinding: hydrateBinding(raw.full.modelBinding),
     };
   },
@@ -548,12 +561,12 @@ export const api = {
     );
     return {
       full: hydrateFriend(raw.full),
-      lorebook: (raw.lorebook ?? []).map((e) => ({ ...e, id: e.id ?? null })),
+      lorebook: hydrateLorebook(raw.lorebook),
       modelBinding: hydrateBinding(raw.full.modelBinding),
     };
   },
-  friendSaveLorebook: (friendId: string, entries: LorebookInput[]) =>
-    invoke<LorebookInput[]>("friend_save_lorebook", { friendId, entries }),
+  friendSaveLorebook: async (friendId: string, entries: LorebookInput[]) =>
+    hydrateLorebook(await invoke<LorebookInput[]>("friend_save_lorebook", { friendId, entries })),
   friendSaveFull: async (input: FriendInput, entries: LorebookInput[]): Promise<FriendView> => {
     const raw = await invoke<{ full: FriendFullRaw; lorebook: LorebookInput[]; modelBinding: unknown }>(
       "friend_save_full",
@@ -573,7 +586,7 @@ export const api = {
     });
     return {
       full: hydrateFriend(raw.full),
-      lorebook: (raw.lorebook ?? []).map((e) => ({ ...e, id: e.id ?? null })),
+      lorebook: hydrateLorebook(raw.lorebook),
       modelBinding: hydrateBinding(raw.full.modelBinding),
     };
   },

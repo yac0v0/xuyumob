@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   providerList: vi.fn(),
   providerTest: vi.fn(),
   friendBindModel: vi.fn(),
+  settingGet: vi.fn(),
+  settingSet: vi.fn(),
 }));
 
 vi.mock("../lib/api", async (importOriginal) => {
@@ -50,6 +52,8 @@ beforeEach(() => {
   mocks.friendList.mockResolvedValue([{ id: "f9", name: "阿棠", remark: null, groupName: "常聊" }]);
   mocks.providerList.mockResolvedValue([]);
   mocks.friendBindModel.mockResolvedValue(undefined);
+  mocks.settingGet.mockResolvedValue(null);
+  mocks.settingSet.mockResolvedValue(undefined);
   mocks.charaParse.mockResolvedValue({
     name: "林小满",
     description: "插画师",
@@ -377,5 +381,39 @@ describe("P07 世界书上限与分组点选（定版）", () => {
     expect(params.textContent).toContain("历史携带轮数");
     expect(params.textContent).toContain("留空为不限");
     expect(screen.queryByTestId("p07-sampling-carryRounds")).toBeNull();
+  });
+});
+
+describe("P07 世界书常驻保存后重进不丢 + 一键全部常驻", () => {
+  it("后端旧字段 isConstant 归一化为 constant；一键开启全部条目", async () => {
+    const { hydrateLorebook } = await import("../lib/api");
+    expect(hydrateLorebook([{ id: "a", title: "t", keywords: [], content: "c", enabled: true, isConstant: true }])[0].constant).toBe(true);
+    expect(hydrateLorebook([{ id: "a", title: "t", keywords: [], content: "c", enabled: true, constant: true }])[0].constant).toBe(true);
+
+    mocks.friendGet.mockResolvedValue({
+      full: {
+        id: "f1", name: "劭思铭", remark: null, avatarPath: null, coverPath: null, signature: null,
+        gender: null, age: null, birthday: null, region: null, tags: [], groupName: null,
+        persona: { mode: "structured", text: "", greeting: "", examples: "", systemPromptOverride: "", fields: { personality: "", background: "", speaking: "", relation: "", bottomLine: "" }, promptPacks: [] },
+        schedule: { start: "08:00", end: "22:00", enabled: true, restReply: "normal", patSuffix: "" },
+      },
+      lorebook: [
+        { id: "e1", title: "甲", keywords: ["甲"], content: "设定甲", enabled: true, constant: true },
+        { id: "e2", title: "乙", keywords: ["乙"], content: "设定乙", enabled: false, constant: false },
+      ],
+      modelBinding: null,
+    });
+    boot("/friend-edit/f1");
+    render(<FriendEditPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.click(screen.getByTestId("p07-tab-advanced"));
+    await userEvent.click(screen.getByTestId("p07-fold-worldbook"));
+    const boxes = await screen.findAllByLabelText("常驻注入这条世界书");
+    expect((boxes[0] as HTMLInputElement).checked).toBe(true);
+    expect((boxes[1] as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(screen.getByTestId("p07-wb-all-constant"));
+    const after = screen.getAllByLabelText("常驻注入这条世界书");
+    expect(after.every((b) => (b as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getByTestId("p07-wb-all-constant").textContent).toContain("已全部常驻");
   });
 });

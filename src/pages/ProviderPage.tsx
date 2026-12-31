@@ -707,7 +707,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               <span className="hint-line">一天累计用量超过这个数就提醒你（只提醒，不停聊）。怕花超就调小，嫌烦就调大。</span>
             </label>
             <label className="field">
-              <span className="field__label">上下文自动压缩阈值（%，推荐 {DEFAULT_BUDGET.compressPct}%）</span>
+              <span className="field__label">历史裁剪预算比例（%，推荐 {DEFAULT_BUDGET.compressPct}%）</span>
               <input
                 className="field__input"
                 type="number"
@@ -722,7 +722,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 }}
                 data-testid="p12-budget-compress"
               />
-              <span className="hint-line">上下文占用到这个比例就把旧对话压成摘要。调小：更早压缩、更省 Token，但细节丢得早；调大：记得更全，接近上限时更贵。</span>
+              <span className="hint-line">每轮发送时按模型窗口×这个比例算历史预算，超了从最旧对话开始不带（不删记录、不生成摘要）。调小：更省 Token，但旧细节丢得早；调大：记得更全，接近上限时更贵。</span>
             </label>
             <button
               type="button"
@@ -730,7 +730,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               data-testid="p12-budget-reset-rec"
               onClick={() => { setBudget({ ...DEFAULT_BUDGET }); setMonthlyK("2000"); setBudgetSaved(false); }}
             >
-              恢复推荐值（月上限 2,000K / 单轮上限 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))} / 每日提醒 {formatTokens(Number(DEFAULT_BUDGET.dailyWarnTokens))} / 压缩 {DEFAULT_BUDGET.compressPct}%）
+              恢复推荐值（月上限 2,000K / 单轮上限 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))} / 每日提醒 {formatTokens(Number(DEFAULT_BUDGET.dailyWarnTokens))} / 历史裁剪 {DEFAULT_BUDGET.compressPct}%）
             </button>
 
             <button type="button" className="primary-button" disabled={budgetSaving} onClick={() => void saveBudget()} data-testid="p12-budget-save">

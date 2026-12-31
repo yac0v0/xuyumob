@@ -255,7 +255,12 @@ describe("ChatPage", () => {
     expect(screen.queryByTestId("attach-location")).toBeNull();
     expect(screen.queryByTestId("attach-friend-card")).toBeNull();
     fireEvent.click(screen.getByTestId("chat-context-bar"));
-    fireEvent.click(await screen.findByTestId("chat-ctx-compress"));
+    const compressBtn = await screen.findByTestId("chat-ctx-compress");
+    expect(compressBtn.textContent).toContain("整理记忆摘要");
+    expect(compressBtn.textContent).toContain("累计占用不会变小");
+    expect(document.body.textContent).toContain("压不掉、不会变小");
+    expect(document.body.textContent).not.toContain("释放占用");
+    fireEvent.click(compressBtn);
     await waitFor(() => expect(chatApiMock.compress).toHaveBeenCalledWith("f1"));
   });
 });
@@ -335,7 +340,7 @@ describe("M3 审计④⑥ 回归", () => {
     expect(bar.textContent).toContain("累计占用");
     expect(bar.textContent).toContain("22.4K"); // 11400+11500 累计，非单条
     expect(bar.textContent).toContain("229%"); // 百分比不封顶，判压缩
-    expect(bar.textContent).toContain("建议压缩");
+    expect(bar.textContent).toContain("建议整理记忆");
     expect(screen.getByTestId("thinking-absent-a1").textContent).toContain("该模型未返回思考");
   });
 

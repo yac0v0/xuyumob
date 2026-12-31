@@ -1170,6 +1170,9 @@ pub struct LorebookEntry {
     pub title: String,
     pub keywords: Vec<String>,
     pub content: String,
+    // JSON 名与前端 LorebookInput.constant 对齐；旧名 isConstant 只作反序列化别名。
+    // 此前回 isConstant、前端读 constant，常驻开关保存后重进必丢。
+    #[serde(rename = "constant", alias = "isConstant")]
     pub is_constant: bool,
     pub priority: i64,
     pub order_index: i64,

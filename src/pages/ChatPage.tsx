@@ -782,7 +782,7 @@ function describeError(metaJson: string | null): string {
     auth: "鉴权失败，请检查 API Key",
     quota: "额度不足，请检查服务商余额",
     rateLimited: "请求太频繁，请稍后再试",
-    contextTooLong: "上下文太长，请压缩或清空部分记录后重试",
+    contextTooLong: "上下文太长，请清空部分记录或换大窗口模型后重试",
     address: "服务商地址有误，请到「模型服务」检查",
   };
   if (!metaJson) return "生成失败，请重试";
@@ -1887,8 +1887,8 @@ export function ChatPage({
     if (compressing || !lockAction("compress")) return; // 防连点（审计⑩）
     setCompressing(true);
     try {
-      await chatApi.compress(friendId);
-      showToast("立即压缩已完成，已同步记忆文件");
+      const r = await chatApi.compress(friendId);
+      showToast(`记忆摘要已整理（合并 ${r.merged}、清理 ${r.pruned}）；累计占用是历史用量，不会变小`);
       const view = await chatApi.init(friendId);
       setInit(view);
     } catch (e) {
@@ -2679,7 +2679,7 @@ export function ChatPage({
                     : "服务商未返回用量"
               : <><span className="num-roll chat-ctxbar__used">{formatTokens(contextEstimate.used)}</span>{contextEstimate.window ? <> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.round((contextEstimate.used / contextEstimate.window) * 100)}</span>%</> : " Token"}</>}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
-              ? " · 建议压缩"
+              ? " · 建议整理记忆"
               : ""}
           </span>
           <span
@@ -3263,8 +3263,12 @@ export function ChatPage({
             </div>
             <p className="sheet__hint">
               左数是全部历史轮次累计相加（每轮输入+输出，含人设等每轮重复发送量），
-              用来判断要不要压缩；右数是总极限。累计超过总极限是正常的（多轮相加），
-              到 70% 变黄、90% 变红并提示压缩。人设+世界书+记忆+历史构成估算合计 {ctxUsage ? `${formatTokens(ctxUsage.totalTokens)} Token` : "—"}
+              是已经花掉的历史用量，压不掉、不会变小；右数是总极限，累计超过它正常
+              （多轮相加），到 70% 变黄、90% 变红。每轮真正发送的量另有上限：
+              历史只带最近轮次（默认 15 轮）且封顶 8,000 Token，记忆注入默认 600、
+              摘要默认 200；人设常驻不在整理范围，要降只能拆世界书或关常驻。
+              下方按钮只合并重复摘要、清理过期记忆，减少每轮注入，不删聊天记录。
+              人设+世界书+记忆+历史构成估算合计 {ctxUsage ? `${formatTokens(ctxUsage.totalTokens)} Token` : "—"}
               {ctxUsage?.fromLastRound ? "（按最近一轮真实组装）" : ""}，已含在每轮输入内，不与累计重复相加；
               总数只来自接口真实用量，不做本地估算。
             </p>
@@ -3277,7 +3281,7 @@ export function ChatPage({
               ) : null}
               <button type="button" className="ghost-button pressable" disabled={compressing}
                 data-testid="chat-ctx-compress" onClick={() => void compressNow()}>
-                {compressing ? "压缩中…" : "立即压缩上下文"}<small className="menu-item__hint">旧对话压成摘要，释放占用</small>
+                {compressing ? "整理中…" : "整理记忆摘要"}<small className="menu-item__hint">合并重复摘要、清理过期记忆；不删聊天，累计占用不会变小</small>
               </button>
               <button type="button" className="ghost-button pressable" onClick={() => setUsageOpen(false)}>关闭</button>
             </div>
