@@ -4625,7 +4625,10 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 .sheet__head { display: flex; align-items: flex-start; gap: var(--sp-2); }
 .sheet__head .sheet__title { flex: 1; min-width: 0; }
 .sheet__close { flex-shrink: 0; margin: -6px -6px 0 0; color: var(--color-text-3); }
-.sheet__grab { touch-action: none; cursor: grab; padding-block: 6px; margin-block: -6px; }
+/* 抓手热区整行可拖（视觉条居中 40x5）：原 40px 宽小条手指易滑丢 */
+.sheet__grab { touch-action: none; cursor: grab; width: 100%; height: 28px; margin: 0; background: transparent; position: relative; flex: none; }
+.sheet__grab::after { content: ""; position: absolute; left: 50%; top: 10px; transform: translateX(-50%); width: 40px; height: 5px; border-radius: var(--r-pill); background: var(--line); }
+.sheet__head { touch-action: none; }
 .sheet-mask[data-sheet-depth="1"], .sheet-mask[data-sheet-depth="2"], .sheet-mask[data-sheet-depth="3"] {
   background: color-mix(in srgb, var(--mask) 45%, transparent);
 }

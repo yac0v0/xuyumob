@@ -416,6 +416,8 @@ interface MessageBubbleProps {
   myAvatar: string | null;
   friendName: string;
   showThinking: boolean;
+  /** 设置「气泡下 Token 显示」：开则组尾气泡下显本条输出 Token（认 API usageOutput） */
+  showTokenUsage: boolean;
   /** 整组思考（后端记在组末行 meta）：只在组首行、正文上方渲染，不夹在分条之间 */
   groupThinking: string | null;
   isGroupLast: boolean;
@@ -439,6 +441,7 @@ const MessageBubble = memo(function MessageBubble({
   myAvatar,
   friendName,
   showThinking,
+  showTokenUsage,
   groupThinking,
   isGroupLast,
   isGroupFirst,
@@ -732,7 +735,13 @@ const MessageBubble = memo(function MessageBubble({
               ) : null}
             </>
           ) : null}
-          {/* 用户定版：发送后不显示本条消耗行/弹窗，消耗只进占用明细累计 */}
+          {/* 气泡底单条输出 Token：受设置开关控制，只显输出、不弹窗；
+              服务商未返回 usageOutput 时不编数字、不显示 */}
+          {!mine && isGroupLast && showTokenUsage && row.usageOutput != null ? (
+            <span className="msg-usage" data-testid={`msg-usage-${row.id}`}>
+              输出 {formatTokens(row.usageOutput)} Token
+            </span>
+          ) : null}
         </div>
         {/* UI 重做轮 M6U-B：长按菜单的点按/键盘替代入口（触控 ≥44dp） */}
         <button
@@ -753,6 +762,7 @@ const MessageBubble = memo(function MessageBubble({
   a.myAvatar === b.myAvatar &&
   a.friendName === b.friendName &&
   a.showThinking === b.showThinking &&
+  a.showTokenUsage === b.showTokenUsage &&
   a.groupThinking === b.groupThinking &&
   a.isGroupLast === b.isGroupLast &&
   a.isGroupFirst === b.isGroupFirst &&
@@ -2489,6 +2499,7 @@ export function ChatPage({
                 friendName={friendDisplay}
                 onTombstoneClick={() => showToast("原消息已删除")}
                 showThinking={showThinkingOn}
+                showTokenUsage={init.showTokenUsage}
                 groupThinking={merged ? b.thinking : groupFirst ? groupThinking : null}
                 isGroupLast={merged ? true : groupLast}
                 isGroupFirst={merged ? true : groupFirst}
@@ -3206,7 +3217,7 @@ export function ChatPage({
           reader.readAsDataURL(f);
         }} />
       {usageOpen ? (
-        <Sheet onClose={() => setUsageOpen(false)} title={<>上下文占用明细</>}>
+        <Sheet onClose={() => setUsageOpen(false)} title={<>上下文占用明细</>} testId="usage-sheet">
             {/* 明细：上方=记忆系统当前上下文占用（组装量）；累计消耗=
                 全部轮次花掉总量（账单，不占上下文）。每角色独立。 */}
             <ul className="usage-list" data-testid="usage-detail">

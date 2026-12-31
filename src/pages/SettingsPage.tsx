@@ -28,7 +28,9 @@ import {
   parseRecentRounds,
   parseSummaryMaxCount,
   parseSummaryTokenBudget,
+  mcpApi,
   pluginApi,
+  type McpStatusView,
   type LockTiming,
 } from "../lib/api";
 import { useLang, type I18nKey } from "../lib/i18n";
@@ -66,6 +68,31 @@ function loadFolds(): Record<string, boolean> {
   return {};
 }
 
+
+/** 精准滑块：细步进+数字框输精确值，拖动即时写设置（1.0.41 口径，用户
+ *  2027-01-01 明确滑块跳动问题不改，回退本地态/松手落库那层）。 */
+function SliderField(props: {
+  label: string; hint: string; min: number; max: number; step: number;
+  value: number; unit: string; testId: string; numberInput?: boolean;
+  parse: (v: string) => number; onCommit: (v: string) => void;
+}): ReactElement {
+  return (
+    <label className="form-field">
+      <span className="form-label">{props.label}<small>{props.hint}</small></span>
+      <input type="range" min={props.min} max={props.max} step={props.step} value={props.value}
+        data-testid={props.testId} aria-label={props.label}
+        onChange={(e) => props.onCommit(e.target.value)} />
+      {props.numberInput === false ? (
+        <span className="form-label">{props.value} {props.unit}</span>
+      ) : (
+        <span className="form-label"><input key={props.value} type="number" inputMode="numeric" min={props.min} max={props.max} step={props.step}
+          defaultValue={props.value} data-testid={`${props.testId}-num`} aria-label={props.label}
+          onBlur={(e) => props.onCommit(String(props.parse(e.target.value)))} /> {props.unit}</span>
+      )}
+    </label>
+  );
+}
+
 export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
   const { lang, t } = useLang();
   const [values, setValues] = useState<Record<string, string>>({});
@@ -77,6 +104,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [folds, setFolds] = useState<Record<string, boolean>>(loadFolds);
   const [pluginCounts, setPluginCounts] = useState<{ total: number; enabled: number } | null>(null);
   const [showLogExport, setShowLogExport] = useState(false);
+  const [mcp, setMcp] = useState<McpStatusView | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -87,6 +115,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
       if (!loaded[SETTING_KEYS.notifyQuietStart]) { loaded[SETTING_KEYS.notifyQuietStart] = "23:00"; void api.settingSet(SETTING_KEYS.notifyQuietStart, "23:00").catch(() => undefined); }
       if (!loaded[SETTING_KEYS.notifyQuietEnd]) { loaded[SETTING_KEYS.notifyQuietEnd] = "08:00"; void api.settingSet(SETTING_KEYS.notifyQuietEnd, "08:00").catch(() => undefined); }
       setValues(loaded);
+      mcpApi.status().then(setMcp).catch(() => undefined);
       pluginApi.list().then((l) => setPluginCounts({ total: l.length, enabled: l.filter((x) => x.enabled).length })).catch(() => undefined);
       // 通知权限真实状态（Android 13+ 运行时权限）
       appApi.notifyGranted().then((r) => setNotifyGranted(r.granted)).catch(() => setNotifyGranted(null));
@@ -220,6 +249,18 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
             </div>
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row toggle" data-testid="p14-mcp">
+                <span>{t("entry.mcp")}<small>{t("entry.mcpHint")}</small>
+                  {mcp?.enabled && mcp.token ? <small>{t("entry.mcpEndpoint", { endpoint: mcp.endpoint, token: mcp.token })}</small> : null}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={mcp?.enabled ?? false}
+                  onChange={(e) => void mcpApi.setEnabled(e.target.checked).then(setMcp).catch(() => undefined)}
+                />
+              </label>
+            </div>
             {/* 插件宿主：设置页插件槽（仅启用插件时呈现） */}
             <PluginSlot id="settings.plugins" />
           </>,
@@ -290,62 +331,10 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 ))}
               </div>
             </div>
-            <label className="form-field">
-              <span className="form-label">{t("chat.memoryTokenBudget")}<small>{t("chat.memoryTokenBudgetHint")}</small></span>
-              <input
-                type="range"
-                min={MEMORY_TOKEN_BUDGET_MIN}
-                max={MEMORY_TOKEN_BUDGET_MAX}
-                step={10}
-                value={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])}
-                data-testid="p14-memory-token-budget"
-                aria-label={t("chat.memoryTokenBudget")}
-                onChange={(e) => void set(SETTING_KEYS.memoryTokenBudget, e.target.value)}
-              />
-              <span className="form-label"><input type="number" inputMode="numeric" min={MEMORY_TOKEN_BUDGET_MIN} max={MEMORY_TOKEN_BUDGET_MAX} step={10} key={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} defaultValue={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} data-testid="p14-memory-token-budget-num" aria-label={t("chat.memoryTokenBudget")} onBlur={(e)=>void set(SETTING_KEYS.memoryTokenBudget, String(parseMemoryTokenBudget(e.target.value)))} /> Token</span>
-            </label>
-            <label className="form-field">
-              <span className="form-label">{t("chat.summaryTokenBudget")}<small>{t("chat.summaryTokenBudgetHint")}</small></span>
-              <input
-                type="range"
-                min={MEMORY_SUMMARY_TOKEN_BUDGET_MIN}
-                max={MEMORY_SUMMARY_TOKEN_BUDGET_MAX}
-                step={10}
-                value={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])}
-                data-testid="p14-summary-token-budget"
-                aria-label={t("chat.summaryTokenBudget")}
-                onChange={(e) => void set(SETTING_KEYS.summaryTokenBudget, e.target.value)}
-              />
-              <span className="form-label"><input type="number" inputMode="numeric" min={MEMORY_SUMMARY_TOKEN_BUDGET_MIN} max={MEMORY_SUMMARY_TOKEN_BUDGET_MAX} step={10} key={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])} defaultValue={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])} data-testid="p14-summary-token-budget-num" aria-label={t("chat.summaryTokenBudget")} onBlur={(e)=>void set(SETTING_KEYS.summaryTokenBudget, String(parseSummaryTokenBudget(e.target.value)))} /> Token</span>
-            </label>
-            <label className="form-field">
-              <span className="form-label">{t("chat.summaryMaxCount")}<small>{t("chat.summaryMaxCountHint")}</small></span>
-              <input
-                type="range"
-                min={SUMMARY_MAX_COUNT_MIN}
-                max={SUMMARY_MAX_COUNT_MAX}
-                step={1}
-                value={parseSummaryMaxCount(values[SETTING_KEYS.summaryMaxCount])}
-                data-testid="p14-summary-max-count"
-                aria-label={t("chat.summaryMaxCount")}
-                onChange={(e) => void set(SETTING_KEYS.summaryMaxCount, e.target.value)}
-              />
-              <span className="form-label"><input type="number" inputMode="numeric" min={SUMMARY_MAX_COUNT_MIN} max={SUMMARY_MAX_COUNT_MAX} step={1} key={parseSummaryMaxCount(values[SETTING_KEYS.summaryMaxCount])} defaultValue={parseSummaryMaxCount(values[SETTING_KEYS.summaryMaxCount])} data-testid="p14-summary-max-count-num" aria-label={t("chat.summaryMaxCount")} onBlur={(e)=>void set(SETTING_KEYS.summaryMaxCount, String(parseSummaryMaxCount(e.target.value)))} /> 条</span>
-            </label>
-            <label className="form-field">
-              <span className="form-label">{t("chat.recentRounds")}<small>{t("chat.recentRoundsHint")}</small></span>
-              <input
-                type="range"
-                min={RECENT_ROUNDS_MIN}
-                max={RECENT_ROUNDS_MAX}
-                step={5}
-                value={parseRecentRounds(values[SETTING_KEYS.recentRounds])}
-                data-testid="p14-recent-rounds"
-                aria-label={t("chat.recentRounds")}
-                onChange={(e) => void set(SETTING_KEYS.recentRounds, e.target.value)}
-              />
-              <span className="form-label">{parseRecentRounds(values[SETTING_KEYS.recentRounds])} 轮</span>
-            </label>
+            <SliderField label={t("chat.memoryTokenBudget")} hint={t("chat.memoryTokenBudgetHint")} min={MEMORY_TOKEN_BUDGET_MIN} max={MEMORY_TOKEN_BUDGET_MAX} step={10} value={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} unit="Token" testId="p14-memory-token-budget" parse={parseMemoryTokenBudget} onCommit={(v) => void set(SETTING_KEYS.memoryTokenBudget, v)} />
+            <SliderField label={t("chat.summaryTokenBudget")} hint={t("chat.summaryTokenBudgetHint")} min={MEMORY_SUMMARY_TOKEN_BUDGET_MIN} max={MEMORY_SUMMARY_TOKEN_BUDGET_MAX} step={10} value={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])} unit="Token" testId="p14-summary-token-budget" parse={parseSummaryTokenBudget} onCommit={(v) => void set(SETTING_KEYS.summaryTokenBudget, v)} />
+            <SliderField label={t("chat.summaryMaxCount")} hint={t("chat.summaryMaxCountHint")} min={SUMMARY_MAX_COUNT_MIN} max={SUMMARY_MAX_COUNT_MAX} step={1} value={parseSummaryMaxCount(values[SETTING_KEYS.summaryMaxCount])} unit="条" testId="p14-summary-max-count" parse={parseSummaryMaxCount} onCommit={(v) => void set(SETTING_KEYS.summaryMaxCount, v)} />
+            <SliderField label={t("chat.recentRounds")} hint={t("chat.recentRoundsHint")} min={RECENT_ROUNDS_MIN} max={RECENT_ROUNDS_MAX} step={5} value={parseRecentRounds(values[SETTING_KEYS.recentRounds])} unit="轮" testId="p14-recent-rounds" numberInput={false} parse={parseRecentRounds} onCommit={(v) => void set(SETTING_KEYS.recentRounds, v)} />
           </>,
         )}
 

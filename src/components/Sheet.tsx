@@ -8,7 +8,7 @@
  * contain in modals/drawers/sheets」「Sticky overlays must not cover the focused element」、
  * frontend-ui-engineering「Focus Management / ARIA Labels」。
  */
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { registerBackInterceptor, suppressNextPopstate } from "../lib/router";
 
@@ -71,9 +71,31 @@ export function Sheet(props: {
   };
   const requestCloseRef = useRef(requestClose);
   requestCloseRef.current = requestClose;
-  // 抓手拖拽：下拉跟手，>80px 关闭，<80 回弹
+  // 抓手/标题区拖拽关闭：下拉跟手，>60px 关闭，<60 回弹。
+  // 指针捕获防手指滑出小抓手后 move/up 丢失（明细长面板占 86dvh、
+  // 遮罩可点区只剩顶部时，下拉是主要收回手势，必须跟手可靠）。
   const [dragY, setDragY] = useState(0);
+  const dragYRef = useRef(0); // 松手判定读 ref：快拖 move/up 同帧时 state 可能还没刷新
   const dragStart = useRef<number | null>(null);
+  const dragHandlers = {
+    onPointerDown: (e: ReactPointerEvent) => {
+      if ((e.target as HTMLElement).closest("button")) return; // 关闭键不拖
+      dragStart.current = e.clientY;
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* jsdom/旧 WebView 无捕获也不挡拖 */ }
+    },
+    onPointerMove: (e: ReactPointerEvent) => {
+      if (dragStart.current == null) return;
+      dragYRef.current = Math.max(0, e.clientY - dragStart.current);
+      setDragY(dragYRef.current);
+    },
+    onPointerUp: () => {
+      if (dragYRef.current > 60) requestClose();
+      dragYRef.current = 0;
+      setDragY(0);
+      dragStart.current = null;
+    },
+    onPointerCancel: () => { dragYRef.current = 0; setDragY(0); dragStart.current = null; },
+  };
 
   const stackIdRef = useRef<symbol | null>(null);
   if (stackIdRef.current === null) stackIdRef.current = Symbol("sheet");
@@ -243,22 +265,8 @@ export function Sheet(props: {
         style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          className="sheet__grab"
-          aria-hidden="true"
-          onPointerDown={(e) => { dragStart.current = e.clientY; }}
-          onPointerMove={(e) => {
-            if (dragStart.current == null) return;
-            setDragY(Math.max(0, e.clientY - dragStart.current));
-          }}
-          onPointerUp={() => {
-            if (dragY > 80) requestClose();
-            setDragY(0);
-            dragStart.current = null;
-          }}
-          onPointerCancel={() => { setDragY(0); dragStart.current = null; }}
-        />
-        <div className="sheet__head">
+        <div className="sheet__grab" aria-hidden="true" data-testid={testId ? `${testId}-grab` : undefined} {...dragHandlers} />
+        <div className="sheet__head" {...dragHandlers}>
           <h2 className="sheet__title" id={titleId}>
             {title}
           </h2>

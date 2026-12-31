@@ -59,6 +59,26 @@ describe("Sheet 关闭路径（审计修复 B 组）", () => {
     expect(screen.getByTestId("test-sheet")).toBeInTheDocument();
   });
 
+  it("抓手/标题区下拉关闭：小拖回弹、大拖收回", async () => {
+    boot("/");
+    render(<Harness />);
+    // jsdom 无 PointerEvent/clientY：用 MouseEvent 派发同名事件（React 同样接收）
+    const ptr = (el: Element, type: string, clientY: number) =>
+      fireEvent(el, new MouseEvent(type, { bubbles: true, clientY }));
+    const grab = screen.getByTestId("test-sheet-grab");
+    // 小拖 30px 松手回弹不关
+    ptr(grab, "pointerdown", 100);
+    ptr(grab, "pointermove", 130);
+    ptr(grab, "pointerup", 130);
+    expect(screen.getByTestId("test-sheet")).toBeInTheDocument();
+    // 标题区下拉 90px 松手关闭（长面板遮罩可点区小时的主要收回手势）
+    const head = screen.getByText("测试抽屉").closest(".sheet__head")!;
+    ptr(head, "pointerdown", 100);
+    ptr(head, "pointermove", 190);
+    ptr(head, "pointerup", 190);
+    await waitFor(() => expect(screen.getByText("已关闭")).toBeInTheDocument());
+  });
+
   it("嵌套抽屉 Esc 只关最上层", async () => {
     boot("/");
     function Nested() {

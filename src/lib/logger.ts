@@ -200,6 +200,88 @@ export function buildLogExportText(opts: {
   return redactLogText(lines.join("\n"));
 }
 
+export interface LogExportEntry {
+  name: string;
+  text: string;
+}
+
+/**
+ * 诊断 ZIP 条目（内容口径：只含事件/指标/计数，脱敏三重打码）：
+ * README 说明、diagnostics.json 结构化诊断（供对话 AI 直接读）、
+ * frontend/backend/errors 分开、combined 合并版。
+ */
+export function buildLogExportEntries(opts: {
+  backendText?: string;
+  entries?: LogEntry[];
+  appVersion?: string;
+  exportedAt?: Date;
+}): LogExportEntry[] {
+  const entries = opts.entries ?? logRingSnapshot();
+  const exportedAt = (opts.exportedAt ?? new Date()).toISOString();
+  const backendText = (opts.backendText ?? "").trimEnd();
+  const byLevel: Record<string, number> = {};
+  const byModule: Record<string, number> = {};
+  for (const e of entries) {
+    byLevel[e.level] = (byLevel[e.level] ?? 0) + 1;
+    byModule[e.module] = (byModule[e.module] ?? 0) + 1;
+  }
+  const recentProblems = entries
+    .filter((e) => e.level === "ERROR" || e.level === "WARN")
+    .slice(-20)
+    .map((e) => redactLogText(formatLogEntry(e)).slice(0, 300));
+  const backendLines = backendText ? backendText.split("\n") : [];
+  const backendProblems = backendLines
+    .filter((l) => / (ERROR|WARN|PANIC) /.test(l))
+    .slice(-20)
+    .map((l) => redactLogText(l).slice(0, 300));
+  const nav = typeof navigator !== "undefined" ? navigator : undefined;
+  const diagnostics = {
+    kind: "xuyu-diagnostics",
+    note: "Redacted diagnostic bundle for AI/human troubleshooting. Events, counts and sizes only; no persona, chat body, API keys or local paths.",
+    exportedAt,
+    appVersion: opts.appVersion ?? "unknown",
+    userAgent: nav ? redactLogText(nav.userAgent).slice(0, 200) : "unknown",
+    language: nav?.language ?? "unknown",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? "unknown",
+    screen: typeof screen !== "undefined" ? `${screen.width}x${screen.height}` : "unknown",
+    frontendRingEntries: entries.length,
+    frontendByLevel: byLevel,
+    frontendByModule: byModule,
+    backendLines: backendLines.length,
+    backendBytes: backendText.length,
+    recentProblems: [...recentProblems, ...backendProblems].slice(-30),
+    files: ["README.txt", "diagnostics.json", "frontend.log", "backend.log", "errors.log", "combined.log"],
+  };
+  const frontendLog = entries.map(formatLogEntry).join("\n");
+  const errorsLog = [
+    ...entries.filter((e) => e.level === "ERROR" || e.level === "WARN").map(formatLogEntry),
+    ...backendLines.filter((l) => / (ERROR|WARN|PANIC) /.test(l)),
+  ].join("\n");
+  const readme = [
+    "絮语 Xuyu 诊断日志包（ZIP）",
+    `导出时间 ${exportedAt}`,
+    `应用版本 ${opts.appVersion ?? "未知"}`,
+    "",
+    "文件说明：",
+    "- diagnostics.json：结构化诊断（计数/版本/最近问题），可直接发给 AI 排查",
+    "- frontend.log：前端事件（模块/事件/指标）",
+    "- backend.log：Rust 本地日志文件（含轮转）",
+    "- errors.log：仅 WARN/ERROR/PANIC 行",
+    "- combined.log：合并版单文件",
+    "",
+    "脱敏：不含人设、聊天正文与 API Key；写入、导出、落盘三重打码，本机路径已抹。",
+  ].join("\n");
+  const raw: LogExportEntry[] = [
+    { name: "README.txt", text: readme },
+    { name: "diagnostics.json", text: JSON.stringify(diagnostics, null, 2) },
+    { name: "frontend.log", text: frontendLog || "（前端环形缓冲为空）" },
+    { name: "backend.log", text: backendText || "（无后端日志或读取失败）" },
+    { name: "errors.log", text: errorsLog || "（无 WARN/ERROR 记录）" },
+    { name: "combined.log", text: buildLogExportText(opts) },
+  ];
+  return raw.map((e) => ({ name: e.name, text: redactLogText(e.text) }));
+}
+
 export interface LogExportResult {
   fileName: string;
   bytes: number;
@@ -217,7 +299,7 @@ export function canShareLogFile(): boolean {
     share?: (data: { files: File[]; title: string }) => Promise<void>;
   };
   try {
-    const probe = new File([""], "xuyu-logs.log", { type: "text/plain" });
+    const probe = new File([""], "xuyu-logs.zip", { type: "application/zip" });
     return Boolean(nav.canShare?.({ files: [probe] }) && nav.share);
   } catch {
     return false;
@@ -225,10 +307,10 @@ export function canShareLogFile(): boolean {
 }
 
 /**
- * 导出日志文件，目的地由用户选（实机反馈：旧 blob 下载在 WebView 无落点，
- * 报成功却找不到文件——已删除该路径）：
- * - save：Rust 落盘应用数据目录 exports/ 并回完整路径，界面明示落点；
- * - share：系统分享（不支持时明确报错，不假装成功）。
+ * 导出诊断 ZIP，目的地由用户选：
+ * - save：Rust 打包落盘到可看目录（Android 先 Download/Xuyu，
+ *   再 Android/data/<包名>/files/Xuyu，最后私有 exports/），回完整路径明示；
+ * - share：Rust 回 ZIP base64，前端拼 File 走系统分享（不支持明确报错）。
  */
 export async function exportLogs(
   appVersion?: string,
@@ -242,24 +324,30 @@ export async function exportLogs(
   } catch {
     backendText = "";
   }
-  const text = buildLogExportText({ backendText, appVersion });
+  const entries = buildLogExportEntries({ backendText, appVersion });
   if (destination === "share") {
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const fileName = `xuyu-logs-${stamp}.log`;
-    const file = new File([text], fileName, { type: "text/plain;charset=utf-8" });
     const nav = navigator as Navigator & {
       canShare?: (data: { files: File[] }) => boolean;
       share?: (data: { files: File[]; title: string }) => Promise<void>;
     };
-    if (!nav.canShare?.({ files: [file] }) || !nav.share) {
+    const probe = new File([""], "xuyu-logs.zip", { type: "application/zip" });
+    if (!nav.canShare?.({ files: [probe] }) || !nav.share) {
       throw new Error("当前系统不支持应用内分享，请改选「保存到本机」");
     }
-    await nav.share({ files: [file], title: "絮语运行日志" });
-    return { fileName, bytes: file.size, shared: true };
+    const zip = await invoke<{ fileName: string; base64: string; sizeBytes: number }>(
+      "log_export_zip",
+      { entries },
+    );
+    const binary = atob(zip.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const file = new File([bytes], zip.fileName, { type: "application/zip" });
+    await nav.share({ files: [file], title: "絮语诊断日志" });
+    return { fileName: zip.fileName, bytes: zip.sizeBytes, shared: true };
   }
   const saved = await invoke<{ fileName: string; savedPath: string; sizeBytes: number }>(
     "log_export_save",
-    { text },
+    { entries },
   );
   return { fileName: saved.fileName, bytes: saved.sizeBytes, shared: false, savedPath: saved.savedPath };
 }

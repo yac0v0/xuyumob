@@ -5,6 +5,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import {
   LOG_RING_CAPACITY,
+  buildLogExportEntries,
   buildLogExportText,
   exportLogs,
   clearLogRingForTest,
@@ -127,27 +128,55 @@ describe("logger 中央日志器", () => {
     expect(seen).toEqual(["one", "two", "three"]);
   });
 
-  it("exportLogs 保存到本机：走 log_export_save 落盘回路径，内容无明文 key", async () => {
+  it("exportLogs 保存 ZIP 到可看目录：条目齐全、无明文 key、回 zip 路径", async () => {
     logInfo("app", "startup", { version: "1.0.35" });
-    let savedText = "";
+    logError("network", "generation_failed", { httpStatus: 429, detail: `key=${FAKE_KEY}` });
+    let savedEntries: { name: string; text: string }[] = [];
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === "log_export") {
         return `1700000000000 INFO [chat] prompt_assembled totalTokens=1280\n1700000001000 WARN [network] old key=${FAKE_KEY}`;
       }
       if (cmd === "log_export_save") {
-        savedText = (args as { text: string }).text;
-        return { fileName: "xuyu-logs-1.log", savedPath: "/data/exports/xuyu-logs-1.log", sizeBytes: savedText.length };
+        savedEntries = (args as { entries: { name: string; text: string }[] }).entries;
+        return {
+          fileName: "xuyu-logs-1.zip",
+          savedPath: "/storage/emulated/0/Download/Xuyu/xuyu-logs-1.zip",
+          sizeBytes: 1234,
+        };
       }
       return undefined;
     });
     const result = await exportLogs("1.0.35", "save");
     expect(result.shared).toBe(false);
-    expect(result.savedPath).toBe("/data/exports/xuyu-logs-1.log");
-    expect(result.fileName).toMatch(/^xuyu-logs-.*\.log$/);
-    expect(savedText).toContain("[app] startup");
-    expect(savedText).toContain("[chat] prompt_assembled");
-    expect(savedText).not.toContain(FAKE_KEY);
-    expect(savedText).toContain("[REDACTED]");
+    expect(result.savedPath).toContain("Download/Xuyu");
+    expect(result.fileName).toMatch(/\.zip$/);
+    expect(savedEntries.map((e) => e.name)).toEqual([
+      "README.txt",
+      "diagnostics.json",
+      "frontend.log",
+      "backend.log",
+      "errors.log",
+      "combined.log",
+    ]);
+    const all = savedEntries.map((e) => e.text).join("\n");
+    expect(all).toContain("[app] startup");
+    expect(all).toContain("xuyu-diagnostics");
+    expect(all).not.toContain(FAKE_KEY);
+    expect(all).toContain("[REDACTED]");
+    const diag = JSON.parse(savedEntries[1].text) as { frontendByLevel: Record<string, number> };
+    expect(diag.frontendByLevel.ERROR).toBe(1);
+  });
+
+  it("buildLogExportEntries 诊断条目脱敏且 errors 只含问题行", () => {
+    logInfo("app", "startup", {});
+    const entries = buildLogExportEntries({
+      backendText: `1 INFO ok\n2 ERROR boom key=${FAKE_KEY}`,
+      appVersion: "1.0.41",
+    });
+    const errors = entries.find((e) => e.name === "errors.log")!;
+    expect(errors.text).toContain("ERROR boom");
+    expect(errors.text).not.toContain("INFO ok");
+    expect(entries.map((e) => e.text).join("")).not.toContain(FAKE_KEY);
   });
 
   it("exportLogs 分享不受支持时明确报错，不假装成功", async () => {

@@ -632,7 +632,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           <div data-testid="p07-basic">
             <button type="button" className="switch-row switch-row--link pressable"
               data-testid="p07-bind-row-basic" onClick={() => void openBindSheet()}>
-              <span>绑定模型<small>点按直接更换，不用去详情页</small></span>
+              <span>修改模型<small>点按更换服务商与模型，保存即生效</small></span>
               <span className="row-value">{boundModel ?? pendingBinding?.model ?? "未绑定"}</span>
               <Icon name="chevron-right" size={18} className="entry-row__chevron" />
             </button>
@@ -837,6 +837,12 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
 
         {tab === "persona" ? (
           <div data-testid="p07-persona">
+            <button type="button" className="switch-row switch-row--link pressable"
+              data-testid="p07-bind-row-persona" onClick={() => void openBindSheet()}>
+              <span>修改模型<small>点按更换服务商与模型，保存即生效</small></span>
+              <span className="row-value">{boundModel ?? pendingBinding?.model ?? "未绑定"}</span>
+              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+            </button>
             <button type="button" className="fold-header pressable" data-testid="p07-persona-mode-toggle"
               aria-expanded={personaModeOpen || draft.persona.mode === "text"}
               onClick={() => setPersonaModeOpen((v) => !v)}>

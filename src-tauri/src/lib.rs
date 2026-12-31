@@ -7,6 +7,7 @@ mod desktop_bridge;
 mod friend_bridge;
 mod keystore_bridge;
 mod m9_bridge;
+mod mcp_bridge;
 mod plugin_bridge;
 mod provider_bridge;
 mod social_bridge;
@@ -28,6 +29,7 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let app_state = state::init_state(&data_dir)?;
+            mcp_bridge::autostart_if_enabled(&app_state);
             app.manage(app_state);
             Ok(())
         })
@@ -41,6 +43,9 @@ pub fn run() {
             commands::log_tail,
             commands::log_export,
             commands::log_export_save,
+            commands::log_export_zip,
+            mcp_bridge::mcp_status,
+            mcp_bridge::mcp_set_enabled,
             commands::system_insets,
             commands::system_set_appearance,
             commands::theme_bg_save,

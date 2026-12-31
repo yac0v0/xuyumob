@@ -63,7 +63,9 @@ fn theme_bg_key(friend_id: Option<String>) -> Result<String, String> {
         .filter(|k| !k.is_empty())
         .unwrap_or_else(|| "global".to_string());
     if key.len() > 128
-        || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err("背景图归属标识非法".to_string());
     }
@@ -79,7 +81,10 @@ pub fn theme_bg_save(
     b64: String,
 ) -> Result<String, String> {
     use base64::Engine;
-    let clean = b64.strip_prefix("data:").and_then(|s| s.split_once(',').map(|(_, b)| b)).unwrap_or(&b64);
+    let clean = b64
+        .strip_prefix("data:")
+        .and_then(|s| s.split_once(',').map(|(_, b)| b))
+        .unwrap_or(&b64);
     if clean.len() > 12_000_000 {
         return Err("背景图过大（超过 12MB 编码上限），请换更小的图".to_string());
     }
@@ -109,7 +114,10 @@ pub fn theme_bg_save(
 
 /// 删除聊天背景文件（清空背景）。
 #[tauri::command]
-pub fn theme_bg_remove(state: State<'_, AppState>, friend_id: Option<String>) -> Result<(), String> {
+pub fn theme_bg_remove(
+    state: State<'_, AppState>,
+    friend_id: Option<String>,
+) -> Result<(), String> {
     let key = theme_bg_key(friend_id)?;
     let path = state.data_dir.join("chat-bg").join(format!("{key}.img"));
     let _ = std::fs::remove_file(path);
@@ -171,7 +179,9 @@ pub fn db_status(state: State<'_, AppState>) -> Result<DbStatus, String> {
     let journal_mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let db_bytes = std::fs::metadata(&state.db_path).map(|m| m.len()).unwrap_or(0);
+    let db_bytes = std::fs::metadata(&state.db_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
     Ok(DbStatus {
         schema_version,
         table_count: table_count as usize,
@@ -197,7 +207,9 @@ pub fn keystore_store(
         .map(|id| {
             !id.is_empty()
                 && id.len() <= 128
-                && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         })
         .unwrap_or(false);
     if !ns_ok {
@@ -295,55 +307,259 @@ pub struct LogExportSaved {
     pub size_bytes: usize,
 }
 
-/// 日志导出保存到本机（实机反馈：WebView 里 blob 下载无落点、报成功却找不到文件）。
-/// 与备份导出同口径：写应用数据目录 exports/，文件名服务端生成防路径穿越，
-/// tmp create_new + sync + rename 原子落盘，导出目录为符号链接时拒绝；
-/// 文本逐行再过一遍打码（前端已打码，这里兜底），回完整路径供界面明示落点。
-#[tauri::command]
-pub fn log_export_save(state: State<'_, AppState>, text: String) -> Result<LogExportSaved, String> {
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogExportEntry {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogExportZip {
+    pub file_name: String,
+    pub base64: String,
+    pub size_bytes: usize,
+}
+
+/// CRC-32（IEEE）手写实现：日志包用 stored（不压缩）ZIP，不引新依赖。
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// stored ZIP（method=0）：条目名已白名单校验，时间固定 1980-01-01 防元数据泄漏。
+pub fn build_stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32(data);
+        let offset = out.len() as u32;
+        let size = data.len() as u32;
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0x21u16.to_le_bytes()); // date 1980-01-01
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0x21u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let central_offset = out.len() as u32;
+    let central_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out
+}
+
+fn valid_entry_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// 前端条目净化：名白名单、逐行再打码、总上限，打包 ZIP。
+fn prepare_log_zip(entries: Vec<LogExportEntry>) -> Result<Vec<u8>, String> {
     const MAX_BYTES: usize = 8 * 1024 * 1024;
-    if text.len() > MAX_BYTES {
-        return Err("日志导出文本过大，已取消保存".to_string());
+    if entries.is_empty() || entries.len() > 12 {
+        return Err("日志导出条目异常，已取消".to_string());
     }
-    let clean = text
-        .lines()
-        .map(sanitize_log_message)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let dir = state.data_dir.join("exports");
-    if std::fs::symlink_metadata(&dir)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        return Err("导出目录是符号链接，已拒绝".to_string());
+    let mut total = 0usize;
+    let mut prepared: Vec<(String, Vec<u8>)> = Vec::new();
+    for entry in entries {
+        if !valid_entry_name(&entry.name) {
+            return Err("日志导出条目名异常，已取消".to_string());
+        }
+        total += entry.text.len();
+        if total > MAX_BYTES {
+            return Err("日志导出文本过大，已取消".to_string());
+        }
+        let clean = entry
+            .text
+            .lines()
+            .map(sanitize_log_message)
+            .collect::<Vec<_>>()
+            .join("\n");
+        prepared.push((entry.name, clean.into_bytes()));
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file_name = format!("xuyu-logs-{}.log", xuyu_engine::time::now_ms());
-    let path = dir.join(&file_name);
-    let tmp = dir.join(format!(".{file_name}.tmp"));
-    let _ = std::fs::remove_file(&tmp);
-    let write_result = (|| -> Result<(), String> {
-        use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| e.to_string())?;
-        f.write_all(clean.as_bytes()).map_err(|e| e.to_string())?;
-        f.write_all(b"\n").map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())
-    })();
-    if let Err(e) = write_result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })?;
-    Ok(LogExportSaved {
-        file_name,
-        saved_path: path.to_string_lossy().to_string(),
-        size_bytes: clean.len() + 1,
+    Ok(build_stored_zip(&prepared))
+}
+
+fn log_zip_file_name() -> String {
+    format!("xuyu-logs-{}.zip", xuyu_engine::time::now_ms())
+}
+
+/// 分享用：回 ZIP base64，前端拼 File 走系统分享。
+#[tauri::command]
+pub fn log_export_zip(
+    _state: State<'_, AppState>,
+    entries: Vec<LogExportEntry>,
+) -> Result<LogExportZip, String> {
+    use base64::Engine as _;
+    let bytes = prepare_log_zip(entries)?;
+    Ok(LogExportZip {
+        file_name: log_zip_file_name(),
+        size_bytes: bytes.len(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
+}
+
+/// 可看目录候选（实机反馈：应用私有目录文件管理器看不了）：
+/// Android 先公共 Download/Xuyu，再应用外部目录 Android/data/<包名>/files/Xuyu
+/// （文件管理器/USB 可见），最后才回退私有 exports/ 并如实回路径。
+fn log_export_dirs(state: &AppState) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(custom) = std::env::var("XUYU_LOG_EXPORT_DIR") {
+        if !custom.trim().is_empty() {
+            dirs.push(std::path::PathBuf::from(custom));
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        dirs.push(std::path::PathBuf::from(
+            "/storage/emulated/0/Download/Xuyu",
+        ));
+        dirs.push(std::path::PathBuf::from(
+            "/storage/emulated/0/Android/data/app.xuyu.mobile/files/Xuyu",
+        ));
+    }
+    #[cfg(not(target_os = "android"))]
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(
+            std::path::PathBuf::from(home)
+                .join("Downloads")
+                .join("Xuyu"),
+        );
+    }
+    dirs.push(state.data_dir.join("exports"));
+    dirs
+}
+
+/// 日志导出保存为 ZIP 到可看目录：逐个候选目录尝试原子落盘
+/// （tmp create_new + sync + rename），符号链接目录拒绝；全失败才报错。
+#[tauri::command]
+pub fn log_export_save(
+    state: State<'_, AppState>,
+    entries: Vec<LogExportEntry>,
+) -> Result<LogExportSaved, String> {
+    let bytes = prepare_log_zip(entries)?;
+    let file_name = log_zip_file_name();
+    let mut last_err = String::new();
+    for dir in log_export_dirs(&state) {
+        if std::fs::symlink_metadata(&dir)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            last_err = "导出目录是符号链接，已拒绝".to_string();
+            continue;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            last_err = e.to_string();
+            continue;
+        }
+        let path = dir.join(&file_name);
+        let tmp = dir.join(format!(".{file_name}.tmp"));
+        let _ = std::fs::remove_file(&tmp);
+        let write_result = (|| -> Result<(), String> {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| e.to_string())?;
+            f.write_all(&bytes).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())
+        })();
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            last_err = e;
+            continue;
+        }
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => {
+                return Ok(LogExportSaved {
+                    file_name,
+                    saved_path: path.to_string_lossy().to_string(),
+                    size_bytes: bytes.len(),
+                });
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                last_err = e.to_string();
+            }
+        }
+    }
+    Err(format!("日志 ZIP 保存失败：{last_err}"))
+}
+
+#[cfg(test)]
+mod log_zip_tests {
+    use super::*;
+
+    #[test]
+    fn stored_zip_has_local_and_central_headers() {
+        let zip = build_stored_zip(&[
+            ("README.txt".to_string(), b"hello".to_vec()),
+            ("diagnostics.json".to_string(), b"{}".to_vec()),
+        ]);
+        assert_eq!(&zip[0..4], &0x0403_4b50u32.to_le_bytes());
+        assert!(zip.windows(4).any(|w| w == 0x0201_4b50u32.to_le_bytes()));
+        assert!(zip.windows(4).any(|w| w == 0x0605_4b50u32.to_le_bytes()));
+        assert!(zip.windows(5).any(|w| w == b"hello"));
+        // CRC32 已知向量："123456789" -> 0xCBF43926
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn entry_name_whitelist() {
+        assert!(valid_entry_name("frontend.log"));
+        assert!(!valid_entry_name("../evil.log"));
+        assert!(!valid_entry_name("a/b.log"));
+        assert!(!valid_entry_name(""));
+    }
 }

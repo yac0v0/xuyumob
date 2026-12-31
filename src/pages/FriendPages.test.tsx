@@ -448,5 +448,10 @@ describe("编辑页内调模型（bug 修）", () => {
     expect(fid).toBe("f1");
     expect(JSON.parse(json)).toMatchObject({ providerId: "pv2", model: "new-model", contextWindow: 256000, thinkingEffort: "low" });
     await waitFor(() => expect(screen.getByTestId("p07-bind-row-basic").textContent).toContain("new-model"));
+    // 人设页顶部也有修改模型入口（用户反馈点进编辑人设找不到调模型处）
+    fireEvent.click(screen.getByTestId("p07-tab-persona"));
+    const personaRow = await screen.findByTestId("p07-bind-row-persona");
+    expect(personaRow.textContent).toContain("修改模型");
+    expect(personaRow.textContent).toContain("new-model");
   });
 });

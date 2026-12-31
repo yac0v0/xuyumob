@@ -281,16 +281,28 @@ describe("M3 审计④⑥ 回归", () => {
     expect(screen.queryByTestId("msg-avatar-a3")).toBeNull();
   });
 
-  it("发送后不显示本条消耗行/弹窗；思考默认关不露思考行", async () => {
+  it("气泡底显单条输出 Token（设置开）；无消耗弹窗；思考默认关不露思考行", async () => {
     chatApiMock.messages.mockResolvedValue([
       { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好", status: "done", replyGroupId: "g1", usageInput: 980, usageOutput: 220, usageTotal: 1200, usageSource: "api", model: "m", meta: JSON.stringify({ thinking: "真实推理", cachedTokens: 256 }), createdAt: 1 },
     ]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByText("你好");
-    expect(screen.queryByTestId("msg-usage-a1")).toBeNull(); // 用户定版：不弹/不显本条消耗
+    // 设置 showTokenUsage=true（baseInit）：只显输出，不显输入/合计、不弹窗
+    expect(screen.getByTestId("msg-usage-a1").textContent).toContain("输出 220 Token");
+    expect(screen.getByTestId("msg-usage-a1").textContent).not.toContain("980");
     expect(screen.queryByText(/本条消耗/)).toBeNull();
     expect(screen.queryByTestId("turn-usage-detail")).toBeNull();
     expect(screen.queryByTestId("thinking-a1")).toBeNull(); // showThinking=false 默认关
+  });
+
+  it("设置关气泡 Token 显示则不显单条输出", async () => {
+    chatApiMock.init.mockResolvedValue(baseInit({ showTokenUsage: false }));
+    chatApiMock.messages.mockResolvedValue([
+      { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好", status: "done", replyGroupId: "g1", usageInput: 980, usageOutput: 220, usageTotal: 1200, usageSource: "api", model: "m", meta: null, createdAt: 1 },
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByText("你好");
+    expect(screen.queryByTestId("msg-usage-a1")).toBeNull();
   });
 
   it("1.0.18：思考挂回复组首正文上方；上下文条上轮输入与本条消耗对账", async () => {
@@ -316,7 +328,7 @@ describe("M3 审计④⑥ 回归", () => {
     fireEvent.click(screen.getByTestId("thinking-a1").querySelector("button")!);
     expect(screen.getByTestId("thinking-a1").textContent).toContain("真实推理");
     expect(screen.getByTestId("thinking-a1").textContent).not.toContain("不是朋友说的话");
-    expect(screen.queryByTestId("msg-usage-a2")).toBeNull(); // 不显本条消耗
+    expect(screen.getByTestId("msg-usage-a2").textContent).toContain("输出 96 Token"); // 组尾显单条输出
   });
 
   it("上下文占用是组装量非累计消耗 + 无思考明示该模型未返回思考", async () => {
@@ -643,7 +655,7 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     ]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("chat-context-bar");
-    expect(screen.queryByTestId("msg-usage-a1")).toBeNull();
+    expect(screen.getByTestId("msg-usage-a1").textContent).toContain("输出 386 Token");
     fireEvent.click(screen.getByTestId("chat-context-bar"));
     const ctx = await screen.findByTestId("usage-detail");
     expect(ctx.textContent).toContain("上下文占用（记忆系统当前组装：人设+世界书+记忆/摘要+历史）：1.2K Token");

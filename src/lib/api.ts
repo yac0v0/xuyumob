@@ -1302,6 +1302,18 @@ export const logTail = (maxLines = 40) => invoke<string>("log_tail", { maxLines 
 /** 全量日志文本（轮转+当前合并，Rust 导出二次打码）；设置页导出走 logger.exportLogs。 */
 export const logExportText = () => invoke<string>("log_export");
 
+/** MCP 只读口子（默认关；回环+令牌；工具只读，核心不可经此修改）。 */
+export interface McpStatusView {
+  enabled: boolean;
+  running: boolean;
+  endpoint: string;
+  token: string | null;
+}
+export const mcpApi = {
+  status: () => invoke<McpStatusView>("mcp_status"),
+  setEnabled: (enabled: boolean) => invoke<McpStatusView>("mcp_set_enabled", { enabled }),
+};
+
 /** M4 审计④ P10：系统栏外观 / 聊天背景文件存储。 */
 export const systemSetAppearance = (dark: boolean) =>
   invoke<void>("system_set_appearance", { dark });

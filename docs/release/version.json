@@ -1,8 +1,8 @@
 {
-  "version": "1.0.41",
-  "versionCode": 1000051,
+  "version": "1.0.42",
+  "versionCode": 1000052,
   "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.36/xuyu-1.0.36-arm64.apk",
   "sha256": "81eddf391d0c3c28d4544a5fcf4ed859923e57d138c6cee5e094d700827e053e",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.41：占用口径纠正（记忆系统组装量）+累计消耗显顶栏模型名下/调模型入口修复/去本条消耗行/摘要滑块精准调档/标题命中路由回取原文/内嵌记忆核独立。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.42：气泡底输出 Token 恢复（开关控制）/占用明细下拉收回/人设页修改模型入口/日志诊断 ZIP 导出到 Download/Xuyu/MCP 只读口子（默认关、回环+令牌、核心不可改）。"
 }
