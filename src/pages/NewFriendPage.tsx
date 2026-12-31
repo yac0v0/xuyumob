@@ -115,6 +115,8 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const [importingLabel, setImportingLabel] = useState("解析角色卡中…");
   const [importError, setImportError] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
+  // 人设拆世界书降常驻：用户开关选择，默认开（拆）；关=条目并回人设常驻注入
+  const [splitLorebook, setSplitLorebook] = useState(true);
   const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // 定版 P08 三段：从模板 / 空白新建 / 导入
@@ -204,7 +206,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       const card = await api.charaParse(b64);
       const { draft, lorebook } = draftFromChara(card);
       setScanMsg(null);
-      setPreview({ card, draft, lorebook, source: "chara", warnings: [] });
+      setSplitLorebook(true); setPreview({ card, draft, lorebook, source: "chara", warnings: [] });
     } catch (e) {
       stopScan();
       const name = (e as { name?: string })?.name ?? "";
@@ -254,7 +256,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       const b64 = arrayBufferToBase64(await readFileBuffer(file));
       const card = await api.charaParse(b64);
       const { draft, lorebook } = draftFromChara(card);
-      setPreview({ card, draft, lorebook, source: "chara", warnings: [] });
+      setSplitLorebook(true); setPreview({ card, draft, lorebook, source: "chara", warnings: [] });
     } catch (e) {
       // 解析失败给明确原因（Rust CharaError.message），不产生半成品
       setImportError(String(e));
@@ -286,7 +288,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
         personaMode: draft.persona.mode,
       });
       if (encoding === "gbk") warnings.unshift("文件不是 UTF-8 编码，已按 GBK 读取，请核对预览有无乱码。");
-      setPreview({ card: null, draft, lorebook, source: "persona", warnings, filename: file.name });
+      setSplitLorebook(true); setPreview({ card: null, draft, lorebook, source: "persona", warnings, filename: file.name });
     } catch (e) {
       logWarn("import", "persona_file_parse_failed", { fileBytes: file.size, error: String(e) });
       setImportError(`人设文件解析失败：${String(e)}`);
@@ -408,8 +410,23 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       }
       if (mode === "replace" && dup) target = { ...target, id: dup.id };
       if (mode === "copy" && dup) target = { ...target, name: `${dup.name}(副本)` };
+      // 世界书开关关：条目并回人设背景常驻注入，不落世界书；开：照常拆。
+      let effectiveLorebook = preview.lorebook;
+      if (!splitLorebook && preview.lorebook.length > 0) {
+        const merged = preview.lorebook
+          .map((w) => [w.title, w.content].filter(Boolean).join("："))
+          .join("\n\n");
+        target = {
+          ...target,
+          persona: target.persona.mode === "text"
+            ? { ...target.persona, text: [target.persona.text, merged].filter(Boolean).join("\n\n") }
+            : { ...target.persona, fields: { ...target.persona.fields,
+                background: [target.persona.fields.background, merged].filter(Boolean).join("\n\n") } },
+        };
+        effectiveLorebook = [];
+      }
       // 审计⑪：朋友 + 世界书同事务原子落库，失败不留半成品。
-      const saved = await api.friendSaveFull(target, preview.lorebook);
+      const saved = await api.friendSaveFull(target, effectiveLorebook);
       // 创建内含绑定：导入落库后按所选绑定；失败不回滚朋友，详情未绑定态可见
       const binding = pendingBinding();
       if (binding) {
@@ -747,8 +764,20 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               人设共 {personaText.length} 字（实际 Token 以接口 usage 为准，不做本地估算）
               {personaText.length > 900 ? <span className="form-error"> 偏长，导入后建议拆到世界书</span> : null}
             </p>
+            {preview.lorebook.length > 0 ? (
+              <label className="switch-row" data-testid="p08-split-lorebook">
+                <span>拆到世界书降低常驻
+                  <small>{splitLorebook
+                    ? "开：家世/关系等进世界书，关键词触发才注入，每轮更省 Token"
+                    : "关：全部并回人设，每轮常驻注入，人设更完整但更耗 Token"}</small>
+                </span>
+                <input type="checkbox" checked={splitLorebook}
+                  aria-label="拆到世界书降低常驻"
+                  onChange={(e) => setSplitLorebook(e.target.checked)} />
+              </label>
+            ) : null}
             <div data-testid="p08-preview-worldbook">
-              世界书：{preview.lorebook.length} 条
+              世界书：{splitLorebook ? preview.lorebook.length : 0} 条{splitLorebook ? "" : `（${preview.lorebook.length} 条已并回人设常驻）`}
               {preview.lorebook.length > 0 ? (
                 <details className="accordion" data-testid="p08-preview-worldbook-body">
                   <summary>查看条目</summary>

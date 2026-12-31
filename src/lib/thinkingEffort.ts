@@ -18,9 +18,10 @@ export function normalizeThinkingEffort(raw: unknown): ThinkingEffort {
   return raw === "low" || raw === "high" || raw === "max" ? raw : "none";
 }
 
-/** 模型是否支持思考档位。目前 DeepSeek 全系（flash/v4-pro 等）支持 reasoning_effort。 */
+/** 模型是否支持思考档位：主流思考模型族（请求参数按族兼容，见 router.rs）。
+ *  中转模型名常带厂商前缀，按关键词识别；选了档位才带参数，默认关。 */
 export function supportsThinkingEffort(model: string | null | undefined): boolean {
-  return !!model && /deepseek/i.test(model);
+  return !!model && /deepseek|gemini|qwen|qwq|glm|doubao|seed|kimi|moonshot|claude|gpt-5|\bo[134]\b|grok/i.test(model);
 }
 
 export function thinkingEffortLabel(effort: ThinkingEffort): string {

@@ -83,22 +83,56 @@ fn request_body(request: &ChatRequest, stream: bool) -> Value {
         // M2 审计③：流式必须显式请求 usage，否则大多数服务商流里不回传用量。
         body["stream_options"] = json!({ "include_usage": true });
     }
-    // 思考档位：仅 DeepSeek 系模型带 reasoning_effort（none=关思考）；
-    // 无档位模型不传，避免中转/网关因未知参数报错。非法值归一为 none。
-    if request.model.to_lowercase().contains("deepseek") {
-        let effort = match request.reasoning_effort.as_deref() {
-            Some(e @ ("low" | "high" | "max")) => e,
-            _ => "none",
-        };
-        body["reasoning_effort"] = json!(effort);
-    }
+    apply_thinking_params(&mut body, &request.model, request.reasoning_effort.as_deref());
     body
+}
+
+/// 思考参数兼容（中转无 reasoning 字段多半是请求没带思考参数）：
+/// 用户选了档位才带（默认关不烧钱）；按模型族用各家 OpenAI 兼容口径，
+/// 未知模型用通用 reasoning_effort。中转不认参数时 400 降级会剥掉重试，
+/// 前端明示「该模型未返回思考」，不假装有思考。
+fn apply_thinking_params(body: &mut Value, model: &str, effort_raw: Option<&str>) {
+    let m = model.to_lowercase();
+    let effort = match effort_raw {
+        Some(e @ ("low" | "high" | "max")) => e,
+        _ => "none",
+    };
+    if m.contains("deepseek") {
+        body["reasoning_effort"] = json!(effort);
+        return;
+    }
+    if effort == "none" {
+        return; // 默认关：不带参数，避免未知参数被中转拒
+    }
+    let budget = match effort { "low" => 1024, "high" => 4096, _ => 16384 };
+    if m.contains("gemini") {
+        body["reasoning_effort"] = json!(match effort { "low" => "low", _ => "high" });
+        body["extra_body"] = json!({ "google": { "thinking_config": {
+            "thinking_budget": budget, "include_thoughts": true } } });
+    } else if m.contains("qwen") || m.contains("qwq") {
+        body["enable_thinking"] = json!(true);
+        body["thinking_budget"] = json!(budget);
+    } else if m.contains("glm") || m.contains("doubao") || m.contains("seed")
+        || m.contains("kimi") || m.contains("moonshot") {
+        body["thinking"] = json!({ "type": "enabled" });
+    } else if m.contains("claude") {
+        body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+    } else {
+        // GPT-5/o 系/Grok 及未知中转模型：通用 reasoning_effort
+        body["reasoning_effort"] = json!(match effort { "low" => "low", "high" => "medium", _ => "high" });
+    }
 }
 
 /// 不带 stream_options 的降级请求体（个别中转/Ollama 网关不认该参数）。
 fn request_body_no_stream_options(request: &ChatRequest, stream: bool) -> Value {
     let mut body = request_body(request, stream);
-    body.as_object_mut().map(|map| map.remove("stream_options"));
+    if let Some(map) = body.as_object_mut() {
+        map.remove("stream_options");
+        // 中转不认思考参数时一并剥掉降级重试（无思考由前端明示，不假装）
+        for k in ["reasoning_effort", "enable_thinking", "thinking_budget", "thinking", "extra_body"] {
+            map.remove(k);
+        }
+    }
     body
 }
 
@@ -232,21 +266,43 @@ fn parse_sse_line(line: &str) -> (Option<String>, Option<String>, bool, Option<T
         .and_then(Value::as_array)
         .and_then(|choices| choices.first())
         .and_then(|choice| choice.get("delta"));
-    let content = delta
-        .and_then(|delta| delta.get("content"))
-        .and_then(Value::as_str)
-        .filter(|delta| !delta.is_empty())
-        .map(|delta| delta.to_string());
-    // 思考过程：豆包/火山方舟用 reasoning_content，个别商家用 reasoning
+    // content 可能是字符串，也可能是分片数组（type=text/thinking/reasoning）
+    let mut content: Option<String> = None;
+    let mut array_reasoning: Option<String> = None;
+    match delta.and_then(|d| d.get("content")) {
+        Some(Value::String(text)) if !text.is_empty() => content = Some(text.clone()),
+        Some(Value::Array(parts)) => {
+            let mut c = String::new();
+            let mut r = String::new();
+            for part in parts {
+                let ty = part.get("type").and_then(Value::as_str).unwrap_or("");
+                let text = part.get("text").and_then(Value::as_str)
+                    .or_else(|| part.get("thinking").and_then(Value::as_str))
+                    .unwrap_or("");
+                if matches!(ty, "thinking" | "reasoning" | "reasoning_content") {
+                    r.push_str(text);
+                } else {
+                    c.push_str(text);
+                }
+            }
+            if !c.is_empty() { content = Some(c); }
+            if !r.is_empty() { array_reasoning = Some(r); }
+        }
+        _ => {}
+    }
+    // 思考字段各家不一：reasoning_content/reasoning/thinking/think/reasoning_text
     let reasoning = delta
         .and_then(|delta| {
-            delta
-                .get("reasoning_content")
+            delta.get("reasoning_content")
                 .or_else(|| delta.get("reasoning"))
+                .or_else(|| delta.get("thinking"))
+                .or_else(|| delta.get("think"))
+                .or_else(|| delta.get("reasoning_text"))
         })
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
-        .map(|text| text.to_string());
+        .map(|text| text.to_string())
+        .or(array_reasoning);
     (content, reasoning, false, usage)
 }
 
@@ -357,7 +413,7 @@ impl ThinkSplitter {
         let mut reasoning = String::new();
         loop {
             if self.in_think {
-                let close = ["</think>", "</thinking>"]
+                let close = ["</think>", "</thinking>", "</reasoning>"]
                     .iter()
                     .filter_map(|tag| self.pending.find(tag).map(|i| (i, tag.len())))
                     .min_by_key(|(i, _)| *i);
@@ -366,14 +422,14 @@ impl ThinkSplitter {
                     self.pending.drain(..i + tag_len);
                     self.in_think = false;
                 } else {
-                    let hold = Self::tag_suffix_hold(&self.pending, &["</think>", "</thinking>"]);
+                    let hold = Self::tag_suffix_hold(&self.pending, &["</think>", "</thinking>", "</reasoning>"]);
                     let cut = self.pending.len() - hold;
                     reasoning.push_str(&self.pending[..cut]);
                     self.pending.drain(..cut);
                     break;
                 }
             } else {
-                let open = ["<think>", "<thinking>"]
+                let open = ["<think>", "<thinking>", "<reasoning>"]
                     .iter()
                     .filter_map(|tag| self.pending.find(tag).map(|i| (i, tag.len())))
                     .min_by_key(|(i, _)| *i);
@@ -382,7 +438,7 @@ impl ThinkSplitter {
                     self.pending.drain(..i + tag_len);
                     self.in_think = true;
                 } else {
-                    let hold = Self::tag_suffix_hold(&self.pending, &["<think>", "<thinking>"]);
+                    let hold = Self::tag_suffix_hold(&self.pending, &["<think>", "<thinking>", "<reasoning>"]);
                     let cut = self.pending.len() - hold;
                     content.push_str(&self.pending[..cut]);
                     self.pending.drain(..cut);
@@ -911,9 +967,44 @@ mod tests {
         assert_eq!(request_body(&req, true)["reasoning_effort"], "low");
         req.reasoning_effort = None;
         assert_eq!(request_body(&req, true)["reasoning_effort"], "none");
+        // 默认关：非 DeepSeek 不带思考参数；用户选档后按族兼容带参
         req.model = "gpt-4o-mini".to_string();
-        req.reasoning_effort = Some("max".to_string());
+        req.reasoning_effort = None;
         assert!(request_body(&req, true).get("reasoning_effort").is_none());
+        req.reasoning_effort = Some("max".to_string());
+        assert_eq!(request_body(&req, true)["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn thinking_params_per_family_and_parse_fallbacks() {
+        let mut req = sample_request();
+        req.reasoning_effort = Some("high".to_string());
+        req.model = "gemini-3.8-flash".to_string();
+        let b = request_body(&req, true);
+        assert_eq!(b["reasoning_effort"], "high");
+        assert_eq!(b["extra_body"]["google"]["thinking_config"]["include_thoughts"], true);
+        req.model = "qwen3-max".to_string();
+        let b = request_body(&req, true);
+        assert_eq!(b["enable_thinking"], true);
+        assert_eq!(b["thinking_budget"], 4096);
+        req.model = "glm-4.6".to_string();
+        assert_eq!(request_body(&req, true)["thinking"]["type"], "enabled");
+        // 降级剥思考参数
+        let d = request_body_no_stream_options(&req, true);
+        assert!(d.get("thinking").is_none() && d.get("stream_options").is_none());
+        // thinking 字段与 content 数组分片兜底解析
+        let (_, r, _, _) = parse_sse_line(
+            r#"data: {"choices":[{"delta":{"thinking":"想一想","content":"你好"}}]}"#);
+        assert_eq!(r.as_deref(), Some("想一想"));
+        let (c, r, _, _) = parse_sse_line(
+            r#"data: {"choices":[{"delta":{"content":[{"type":"thinking","text":"推理"},{"type":"text","text":"正文"}]}}]}"#);
+        assert_eq!(c.as_deref(), Some("正文"));
+        assert_eq!(r.as_deref(), Some("推理"));
+        // <reasoning> 标签剥离进思考
+        let mut sp = ThinkSplitter::default();
+        let (c, r) = sp.feed("<reasoning>内部推理</reasoning>正文");
+        assert_eq!(c, "正文");
+        assert_eq!(r, "内部推理");
     }
 
     #[test]

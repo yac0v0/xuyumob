@@ -238,6 +238,26 @@ describe("P08 创建内含绑定选择（布局屏2）", () => {
   });
 });
 
+describe("P08 世界书常驻开关", () => {
+  it("关拆世界书：条目并回人设常驻，不落世界书", async () => {
+    boot("/friend-new");
+    const { container } = render(<NewFriendPage parentTab="contacts" />);
+    await screen.findByTestId("p08-blank");
+    const input = container.ownerDocument.querySelector('[data-testid="p08-file-input"]') as HTMLInputElement;
+    await userEvent.upload(input, new File([new Uint8Array([0x7b])], "card.json", { type: "application/json" }));
+    await screen.findByTestId("p08-preview");
+    const toggle = screen.getByTestId("p08-split-lorebook").querySelector("input")!;
+    expect((toggle as HTMLInputElement).checked).toBe(true); // 默认拆
+    await userEvent.click(toggle);
+    expect(screen.getByTestId("p08-preview-worldbook").textContent).toContain("已并回人设常驻");
+    await userEvent.click(screen.getByTestId("p08-preview-confirm"));
+    await waitFor(() => expect(mocks.friendSaveFull).toHaveBeenCalledTimes(1));
+    const [saved, lorebook] = mocks.friendSaveFull.mock.calls[0];
+    expect(lorebook).toEqual([]);
+    expect(saved.persona.fields.background).toContain("咖啡馆：街角");
+  });
+});
+
 describe("未保存守卫的路由原语", () => {
   it("setLeaveGuard 拦截 navigate，forceLeave 执行原意图", async () => {
     boot("/messages");

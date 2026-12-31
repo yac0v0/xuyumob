@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { normalizeThinkingEffort, supportsThinkingEffort, thinkingEffortLabel } from "./thinkingEffort";
 
 describe("thinkingEffort", () => {
-  it("DeepSeek 系支持档位，其他不显示", () => {
+  it("主流思考模型族支持档位，其他不显示", () => {
     expect(supportsThinkingEffort("deepseek-flash")).toBe(true);
-    expect(supportsThinkingEffort("deepseek-v4-pro")).toBe(true);
+    expect(supportsThinkingEffort("gemini-3.8-flash")).toBe(true);
+    expect(supportsThinkingEffort("qwen3-max")).toBe(true);
     expect(supportsThinkingEffort("gpt-4o-mini")).toBe(false);
     expect(supportsThinkingEffort(null)).toBe(false);
   });
