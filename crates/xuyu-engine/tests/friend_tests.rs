@@ -197,3 +197,40 @@ fn replace_lorebook_rebuilds_entries_and_triggers() {
         .unwrap();
     assert_eq!(triggers, 1);
 }
+
+#[test]
+fn replace_lorebook_repeat_import_same_ids_no_unique_error() {
+    // 真机 bug：重复导入/编辑保存同 id 条目，软删行仍占主键，INSERT 报 UNIQUE。
+    let (_dir, db) = setup();
+    let f = full_friend("甲");
+    insert_friend_full(db.conn(), &f).unwrap();
+    let g = full_friend("乙");
+    insert_friend_full(db.conn(), &g).unwrap();
+    let now = now_ms();
+    let mk = |fid: &str, content: &str| LorebookEntry {
+        id: "dup-id".to_string(),
+        friend_id: fid.to_string(),
+        title: "家世".to_string(),
+        keywords: vec!["家世".to_string()],
+        content: content.to_string(),
+        is_constant: false,
+        priority: 100,
+        order_index: 0,
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+    };
+    // 同一 docx 导入两次（同 id）不报错，内容更新为第二版
+    replace_lorebook(db.conn(), &f.id, &[mk(&f.id, "第一版")], now).unwrap();
+    replace_lorebook(db.conn(), &f.id, &[mk(&f.id, "第二版")], now).unwrap();
+    let list = list_lorebook(db.conn(), &f.id).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].content, "第二版");
+    // 同 id 导入到另一角色：换新 id，不抢甲的条目
+    replace_lorebook(db.conn(), &g.id, &[mk(&g.id, "乙的")], now).unwrap();
+    assert_eq!(list_lorebook(db.conn(), &f.id).unwrap().len(), 1);
+    let glist = list_lorebook(db.conn(), &g.id).unwrap();
+    assert_eq!(glist.len(), 1);
+    assert_ne!(glist[0].id, "dup-id");
+    assert_eq!(glist[0].content, "乙的");
+}

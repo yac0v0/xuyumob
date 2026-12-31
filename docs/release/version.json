@@ -1,8 +1,8 @@
 {
-  "version": "1.0.37",
-  "versionCode": 1000047,
+  "version": "1.0.38",
+  "versionCode": 1000048,
   "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.36/xuyu-1.0.36-arm64.apk",
   "sha256": "81eddf391d0c3c28d4544a5fcf4ed859923e57d138c6cee5e094d700827e053e",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.37：布局三屏/上下文真实占用/流式丝滑/DeepSeek导出导入。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.38：修世界书同id重复导入UNIQUE冲突。"
 }

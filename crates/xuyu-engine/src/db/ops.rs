@@ -1261,13 +1261,26 @@ pub fn replace_lorebook(
         params![friend_id],
     )?;
     for e in entries {
+        // 同 id 属其他朋友（重复导入到另一角色）：换新 id，不串扰；同朋友软删行由 upsert 复活。
+        let owner: Option<String> = conn.query_row(
+            "SELECT friend_id FROM lorebook_entries WHERE id = ?1",
+            params![e.id], |r| r.get(0)).ok();
+        let entry_id = match owner {
+            Some(o) if o != friend_id => crate::time::new_id(),
+            _ => e.id.clone(),
+        };
         conn.execute(
             "INSERT INTO lorebook_entries
                (id, friend_id, title, keywords, content, is_constant, priority, order_index,
                 enabled, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+               friend_id=excluded.friend_id, title=excluded.title, keywords=excluded.keywords,
+               content=excluded.content, is_constant=excluded.is_constant, priority=excluded.priority,
+               order_index=excluded.order_index, enabled=excluded.enabled,
+               updated_at=excluded.updated_at, deleted_at=NULL",
             params![
-                e.id,
+                entry_id,
                 friend_id,
                 e.title,
                 serde_json::to_string(&e.keywords)?,
@@ -1288,7 +1301,7 @@ pub fn replace_lorebook(
             conn.execute(
                 "INSERT OR IGNORE INTO lorebook_triggers (keyword, entry_id, friend_id)
                  VALUES (?1, ?2, ?3)",
-                params![kw, e.id, friend_id],
+                params![kw, entry_id, friend_id],
             )?;
         }
     }
