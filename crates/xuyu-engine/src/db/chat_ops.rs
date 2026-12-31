@@ -73,6 +73,8 @@ pub struct NewChatMessage<'a> {
     pub conversation_id: &'a str,
     pub role: &'a str,
     pub content: &'a str,
+    /// text/image/voice/emoji（与 messages.content_type CHECK 同口径；导入媒体行用）
+    pub content_type: &'a str,
     /// streaming → done / stopped / failed
     pub status: &'a str,
     pub reply_group_id: Option<&'a str>,
@@ -88,15 +90,16 @@ pub struct NewChatMessage<'a> {
 
 pub fn insert_chat_message(conn: &Connection, m: &NewChatMessage<'_>) -> Result<()> {
     conn.execute(
-        "INSERT INTO messages (id, friend_id, conversation_id, role, content, status, reply_group_id,
+        "INSERT INTO messages (id, friend_id, conversation_id, role, content, content_type, status, reply_group_id,
                                input_tokens, output_tokens, total_tokens, usage_source, model, meta, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
         params![
             m.id,
             m.friend_id,
             m.conversation_id,
             m.role,
             m.content,
+            m.content_type,
             m.status,
             m.reply_group_id,
             m.usage_input,

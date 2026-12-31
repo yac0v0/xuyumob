@@ -87,6 +87,7 @@ fn main() {
             "chara_parse",
             "chara_export",
             "chara_export_scan",
+            "deepseek_import",
             "chat_init",
             "chat_messages",
             "chat_delete_message",

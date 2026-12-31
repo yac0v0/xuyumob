@@ -423,18 +423,20 @@ fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
     total.min(cap)
 }
 
-/// M9⑤：上下文分层用量——人设/记忆/历史三项计入 total（与发送真实输入对账）；
+/// M9⑤：上下文分项用量——人设/世界书/记忆/历史四项计入 total（与发送真实输入对账）；
 /// thinkingTokens 是历史 meta 思考、发送时不进 prompt，单列仅供参考、不计 total；
 /// promptPackTokens 单列提示词包自动注入块占用，是 personaTokens 的子集（已含在内，
 /// 不重复加进 total）。
 /// 跨界收口：优先用引擎上一轮真实组装的上下文估算（take_last_context_estimate，
-/// 含系统规则/时间/世界书/情绪/引用等全部段）映射三层；take 后落库 settings，
+/// 含系统规则/时间/世界书/情绪/引用等全部段）映射分项；take 后落库 settings，
 /// 复开占用明细读落库值不跳数；从未发送过才走下方静态估算兜底。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsageView {
-    /// 人设（含角色名/作息头 + 提示词包自动注入块 + 系统覆盖）
+    /// 人设（含角色名/作息头 + 提示词包自动注入块 + 系统覆盖，不含世界书）
     pub persona_tokens: i64,
+    /// 世界书（常驻+触发条目段；从人设层拆出单列，计入 total 不重复）
+    pub lorebook_tokens: i64,
     /// 记忆（三层条目 + 摘要，上限口径 = 三层预算 + 摘要上限，默认 600+200）
     pub memory_tokens: i64,
     /// 历史消息（与发送同窗口，净化 data URL 后估算）
@@ -443,7 +445,7 @@ pub struct ContextUsageView {
     pub prompt_pack_tokens: i64,
     /// 思考过程（历史消息 meta.thinking 合计；发送不进 prompt，仅供参考）
     pub thinking_tokens: i64,
-    /// 人设 + 记忆 + 历史（thinking 不计，与真实输入对账）
+    /// 人设 + 世界书 + 记忆 + 历史（thinking 不计，与真实输入对账）
     pub total_tokens: i64,
     /// 上下文窗口（绑定/服务商 context_window，未知为 None）
     pub context_window: Option<i64>,
@@ -451,18 +453,18 @@ pub struct ContextUsageView {
     pub from_last_round: bool,
 }
 
-/// 引擎 ContextEstimate 分段 → 三层映射：系统侧各段（系统规则/人设/约束/时间/
-/// 名字/引用/世界书/情绪）归人设层；锚点+相关记忆归记忆层（三层预算口径）；
-/// 历史+本条+滚动摘要归历史层。返回 (人设, 记忆, 历史, 合计, 提示词包子集)。
-fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64, i64) {
+/// 引擎 ContextEstimate 分段 → 分项映射：系统侧各段（系统规则/人设/约束/时间/
+/// 名字/引用/情绪）归人设项，世界书单列；锚点+相关记忆归记忆项（三层预算口径）；
+/// 历史+本条+滚动摘要归历史项。返回 (人设, 世界书, 记忆, 历史, 合计, 提示词包子集)。
+fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64, i64, i64) {
     let persona = get("systemRulesTokens")
         + get("personaTokens")
         + get("personaConstraintTokens")
         + get("timeTokens")
         + get("userNameTokens")
         + get("quoteTokens")
-        + get("lorebookTokens")
         + get("emotionTokens");
+    let lorebook = get("lorebookTokens");
     let memory = get("anchorTokens") + get("memoryTokens");
     let history = get("historyTokens") + get("currentTokens") + get("summaryTokens");
     // 提示词包子集随上轮真实组装走（personaTokens 的子集）；旧落库估算无此
@@ -470,9 +472,10 @@ fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64, i64) {
     let prompt_pack = get("promptPackTokens").clamp(0, persona);
     (
         persona,
+        lorebook,
         memory,
         history,
-        persona + memory + history,
+        persona + lorebook + memory + history,
         prompt_pack,
     )
 }
@@ -534,6 +537,33 @@ pub fn context_usage_view(
         }
     }
 
+    // 世界书静态估算：常驻条目恒注入 + 以最近历史为触发文本的触发条目
+    // （与发送组装同函数；本条未发时触发口径为近似，UI 标注估算）。
+    let lore_entries: Vec<LorebookEntryLite> = list_lorebook(conn, friend_id)
+        .map_err(|e| format!("读取世界书失败: {e}"))?
+        .into_iter()
+        .filter(|e| e.enabled)
+        .map(|e| LorebookEntryLite {
+            constant: e.is_constant,
+            priority: e.priority,
+            keywords: e.keywords,
+            content: e.content,
+        })
+        .collect();
+    let trigger_text: String = rows
+        .iter()
+        .rev()
+        .take(TRIGGER_HISTORY)
+        .map(|r| xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content))
+        .collect();
+    let (lore_constant, lore_triggered) =
+        build_lorebook_context_split(&lore_entries, &trigger_text);
+    let lorebook_tokens = [&lore_constant, &lore_triggered]
+        .iter()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| est_tokens(&format!("\n## 世界观设定\n{t}")))
+        .sum::<i64>();
+
     let memory_tokens = memory_usage_tokens(conn, friend_id);
 
     // 上一轮真实组装估算优先：先 take 引擎本轮记录并落库（复开读落库值，
@@ -567,13 +597,20 @@ pub fn context_usage_view(
             .flatten()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .map(|v| estimate_layers(|k| v.get(k).and_then(Value::as_i64).unwrap_or(0).max(0)))
-            .filter(|(_, _, _, total, _)| *total > 0),
+            .filter(|(_, _, _, _, total, _)| *total > 0),
     };
-    if let Some((persona_tokens, memory_tokens, history_tokens, total_tokens, last_pack_tokens)) =
-        last_round
+    if let Some((
+        persona_tokens,
+        lorebook_tokens,
+        memory_tokens,
+        history_tokens,
+        total_tokens,
+        last_pack_tokens,
+    )) = last_round
     {
         return Ok(ContextUsageView {
             persona_tokens,
+            lorebook_tokens,
             memory_tokens,
             history_tokens,
             // 子集与人设层同为上轮真实组装口径（启停切换后不串当前状态）。
@@ -587,12 +624,13 @@ pub fn context_usage_view(
 
     Ok(ContextUsageView {
         persona_tokens,
+        lorebook_tokens,
         memory_tokens,
         history_tokens,
         prompt_pack_tokens,
         thinking_tokens,
         // thinking 发送时不进 prompt，不计 total（单列仅供参考）。
-        total_tokens: persona_tokens + memory_tokens + history_tokens,
+        total_tokens: persona_tokens + lorebook_tokens + memory_tokens + history_tokens,
         context_window,
         from_last_round: false,
     })
@@ -842,6 +880,7 @@ fn prepare(
                 conversation_id: &conversation_id,
                 role: "user",
                 content,
+                content_type: "text",
                 status: "done",
                 reply_group_id: None,
                 usage_input: None,
@@ -1909,6 +1948,7 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
                 conversation_id: &conversation_id,
                 role: "system",
                 content: "LLM 摘要调用",
+                content_type: "text",
                 status: "done",
                 reply_group_id: None,
                 usage_input: u_in,
@@ -2091,6 +2131,7 @@ fn write_reply_rows(
             conversation_id,
             role: "assistant",
             content: bubble,
+            content_type: "text",
             status,
             reply_group_id: Some(group_id),
             usage_input,
@@ -2527,6 +2568,7 @@ mod tests {
                 conversation_id: &conversation_id,
                 role: "assistant",
                 content: "回复",
+                content_type: "text",
                 status: "done",
                 reply_group_id: Some("g1"),
                 usage_input: Some(100),
@@ -2548,6 +2590,7 @@ mod tests {
                 conversation_id: &conversation_id,
                 role: "system",
                 content: "LLM 摘要调用",
+                content_type: "text",
                 status: "done",
                 reply_group_id: None,
                 usage_input: Some(80),
@@ -2791,6 +2834,7 @@ mod tests {
                     conversation_id: &conversation_id,
                     role,
                     content,
+                    content_type: "text",
                     status: "done",
                     reply_group_id: gid,
                     usage_input: None,
@@ -2930,6 +2974,7 @@ mod tests {
                         conversation_id: &conversation_id,
                         role: if i % 2 == 0 { "user" } else { "assistant" },
                         content: &content,
+                        content_type: "text",
                         status: "done",
                         reply_group_id: None,
                         usage_input: None,
@@ -3290,4 +3335,27 @@ fn resting_now_clamps_corrupt_schedule() {
     let _ = is_resting_now(&cfg, r#"{"start":"99999999:99","end":"-5:-9"}"#, now);
     let _ = is_resting_now(&cfg, "坏 JSON", now);
     let _ = is_resting_now(&cfg, "{}", now);
+}
+
+/// 上下文分项：世界书从人设拆出单列，合计不重复不漏计。
+#[test]
+fn estimate_layers_splits_lorebook_from_persona() {
+    let (persona, lorebook, memory, history, total, pack) = estimate_layers(|k| match k {
+        "systemRulesTokens" => 100,
+        "personaTokens" => 200,
+        "promptPackTokens" => 30,
+        "lorebookTokens" => 80,
+        "anchorTokens" => 10,
+        "memoryTokens" => 20,
+        "historyTokens" => 300,
+        "currentTokens" => 5,
+        "summaryTokens" => 15,
+        _ => 0,
+    });
+    assert_eq!(persona, 300);
+    assert_eq!(lorebook, 80);
+    assert_eq!(memory, 30);
+    assert_eq!(history, 320);
+    assert_eq!(total, 730);
+    assert_eq!(pack, 30);
 }

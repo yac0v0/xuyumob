@@ -4,7 +4,7 @@ import { SegmentedThumb } from "../components/SegmentedThumb";
 // 导入 V2 JSON/PNG 与人设文件 md/txt（1.0.15 B 组，本地解析零 Token）
 // 均先预览再确认；解析失败给明确原因、不产生半成品；
 // 导入内容不带任何 API Key / 模型服务信息。打开页面零 Token。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PageHeader } from "../components/ShellParts";
@@ -13,8 +13,21 @@ import {
   api,
   type CharaCard,
   type FriendInput,
+  type FriendListItem,
   type LorebookInput,
+  type ProviderView,
 } from "../lib/api";
+import {
+  DEEPSEEK_LIMITS,
+  materializeDeepSeekPlan,
+  parseDeepSeekZip,
+  planDeepSeekImport,
+  type DeepSeekImportResult,
+  type DeepSeekParseResult,
+  type DeepSeekTargetMode,
+} from "../lib/deepseek-import";
+import { ModelSelect } from "../components/ModelSelect";
+import { SelectSheet } from "../components/SelectSheet";
 import { compressDataUrl } from "../lib/image";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 import {
@@ -28,7 +41,7 @@ import { logInfo, logWarn } from "../lib/logger";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
 import { takeFriendPageTab } from "../lib/nav-hint";
 import { emptyFriendDraft } from "./FriendEditPage";
-import { setPendingDraft } from "../lib/pendingDraft";
+import { setPendingDraft, type PendingBinding } from "../lib/pendingDraft";
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -96,6 +109,7 @@ interface NewFriendPageProps {
 export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const personaFileInput = useRef<HTMLInputElement>(null);
+  const deepseekFileInput = useRef<HTMLInputElement>(null);
   const personaRowRef = useRef<HTMLButtonElement>(null);
   const [importing, setImporting] = useState(false);
   const [importingLabel, setImportingLabel] = useState("解析角色卡中…");
@@ -108,6 +122,33 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const [templatePreview, setTemplatePreview] = useState<(typeof FRIEND_TEMPLATES)[number] | null>(FRIEND_TEMPLATES[0] ?? null);
   const [blank, setBlank] = useState({ name: "", remark: "", signature: "", groupName: "" });
   const [scanMsg, setScanMsg] = useState<string | null>(null);
+  // 创建内含绑定选择（布局屏2）：模板/空白/导入共用一份选择，默认不选
+  // （无全局默认模型）；选了服务商带出其已配模型名可改，思考档位默认关。
+  const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [bindProviderId, setBindProviderId] = useState("");
+  const [bindModel, setBindModel] = useState("");
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve()
+      .then(() => api.providerList())
+      .then((list) => { if (alive) setProviders(Array.isArray(list) ? list.filter((x) => x.enabled !== false) : []); })
+      .catch(() => { if (alive) setProviders([]); });
+    return () => { alive = false; };
+  }, []);
+  const bindProvider = providers.find((x) => x.id === bindProviderId) ?? null;
+  const pendingBinding = (): PendingBinding | null =>
+    bindProvider && bindModel.trim()
+      ? { providerId: bindProvider.id, model: bindModel.trim(), contextWindow: bindProvider.contextWindow ?? null }
+      : null;
+  // DeepSeek 导出 zip 导入：解析预览（勾选会话/选目标角色）确认后才落库
+  const [dsParse, setDsParse] = useState<DeepSeekParseResult | null>(null);
+  const [dsSelected, setDsSelected] = useState<string[]>([]);
+  const [dsMode, setDsMode] = useState<DeepSeekTargetMode>("merge-new");
+  const [dsNewName, setDsNewName] = useState("");
+  const [dsExistingId, setDsExistingId] = useState("");
+  const [dsFriends, setDsFriends] = useState<FriendListItem[]>([]);
+  const [dsResult, setDsResult] = useState<DeepSeekImportResult | null>(null);
+  const [dsBusy, setDsBusy] = useState(false);
   const [cardImportOpen, setCardImportOpen] = useState(false); // 角色卡/扫码收高级区默认折叠
   const [scanning, setScanning] = useState(false);
   const scanStreamRef = useRef<MediaStream | null>(null);
@@ -254,6 +295,87 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     }
   };
 
+  // DeepSeek 导出 zip：本地解析（user.json 不解压），预览勾选后确认落库。
+  const pickDeepSeekFile = async (file: File) => {
+    if (file.size > DEEPSEEK_LIMITS.zipBytes) {
+      setImportError(`导出包过大（上限 ${DEEPSEEK_LIMITS.zipBytes / 1024 / 1024}MB），已取消读取`);
+      return;
+    }
+    setImporting(true);
+    setImportingLabel("解析 DeepSeek 导出包中…");
+    setImportError(null);
+    try {
+      const parsed = await parseDeepSeekZip(await readFileBuffer(file));
+      // 日志只记计数，不记标题/正文/文件名
+      logInfo("import", "deepseek_parsed", {
+        fileBytes: file.size,
+        sessions: parsed.sessions.length,
+        messages: parsed.sessions.reduce((n, x) => n + x.messageCount, 0),
+        rows: parsed.sessions.reduce((n, x) => n + x.rows.length, 0),
+        mediaSkipped: parsed.sessions.reduce((n, x) => n + x.mediaSkipped, 0),
+        branchDropped: parsed.sessions.reduce((n, x) => n + x.branchDropped, 0),
+        toolDropped: parsed.sessions.reduce((n, x) => n + x.toolDropped, 0),
+        missingSessions: parsed.missingSessions,
+      });
+      setDsParse(parsed);
+      setDsSelected(parsed.sessions.map((x) => x.id));
+      setDsMode("merge-new");
+      setDsNewName(parsed.sessions[0]?.name ?? "DeepSeek 导入");
+      setDsExistingId("");
+      setDsResult(null);
+      void api.friendList().then((list) => setDsFriends(Array.isArray(list) ? list : []))
+        .catch(() => setDsFriends([]));
+    } catch (e) {
+      logWarn("import", "deepseek_parse_failed", { fileBytes: file.size, error: String(e) });
+      setImportError(`DeepSeek 导出包解析失败：${String(e instanceof Error ? e.message : e)}`);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const dsSelectedSessions = useMemo(
+    () => (dsParse?.sessions ?? []).filter((x) => dsSelected.includes(x.id)),
+    [dsParse, dsSelected],
+  );
+  const dsPlan = useMemo(
+    () => (dsParse
+      ? planDeepSeekImport(dsSelectedSessions, dsMode, {
+          newFriendName: dsNewName,
+          existingFriendId: dsExistingId || null,
+        })
+      : null),
+    [dsParse, dsSelectedSessions, dsMode, dsNewName, dsExistingId],
+  );
+
+  const confirmDeepSeekImport = async () => {
+    if (!dsParse || !dsPlan || dsBusy) return;
+    if (dsSelectedSessions.length === 0) { setImportError("请至少勾选一个会话。"); return; }
+    if (dsMode === "merge-existing" && !dsExistingId) { setImportError("请选择要合并到的已有朋友。"); return; }
+    if (dsMode === "merge-new" && !dsNewName.trim()) { setImportError("请填写新朋友名字。"); return; }
+    setDsBusy(true);
+    try {
+      const { payload, mediaSkippedOverTotal } = await materializeDeepSeekPlan(dsPlan);
+      const result = await api.deepseekImport(payload);
+      if (mediaSkippedOverTotal > 0) {
+        logWarn("import", "deepseek_media_over_total", { mediaSkippedOverTotal });
+      }
+      // 单目标时按所选绑定模型（每会话新建不绑，详情里逐个绑）
+      const binding = pendingBinding();
+      if (binding && result.friendIds.length === 1) {
+        try {
+          await api.friendBindModel(result.friendIds[0], JSON.stringify({ ...binding, thinkingEffort: "none" }));
+        } catch (e) {
+          logWarn("import", "bind_after_deepseek_failed", { error: String(e) });
+        }
+      }
+      setDsResult(result);
+    } catch (e) {
+      setImportError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setDsBusy(false);
+    }
+  };
+
   // 预览可编辑（人设文件）：改动直接写回 preview.draft，确认导入用编辑后内容。
   const patchPreviewDraft = (patch: Partial<FriendInput>) =>
     setPreview((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
@@ -288,6 +410,15 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       if (mode === "copy" && dup) target = { ...target, name: `${dup.name}(副本)` };
       // 审计⑪：朋友 + 世界书同事务原子落库，失败不留半成品。
       const saved = await api.friendSaveFull(target, preview.lorebook);
+      // 创建内含绑定：导入落库后按所选绑定；失败不回滚朋友，详情未绑定态可见
+      const binding = pendingBinding();
+      if (binding) {
+        try {
+          await api.friendBindModel(saved.full.id, JSON.stringify({ ...binding, thinkingEffort: "none" }));
+        } catch (e) {
+          logWarn("import", "bind_after_import_failed", { error: String(e) });
+        }
+      }
       // G6B：导入完成落朋友详情
       replaceRoute(`/friend/${saved.full.id}`);
     } catch (e) {
@@ -314,6 +445,44 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
         preview.draft.persona.examples,
       ].filter(Boolean).join("\n")
     : "";
+
+  const bindingPicker = (
+    <div className="p08-binding" data-testid="p08-binding">
+      <span className="field__label">绑定模型（可选）</span>
+      {providers.length === 0 ? (
+        <p className="hint-line p08-binding__empty" data-testid="p08-binding-empty">
+          还没有可用的模型服务商，可先创建朋友，之后在详情里绑定。
+        </p>
+      ) : (
+        <>
+          <SelectSheet
+            title="选择模型服务商"
+            ariaLabel="绑定模型服务商"
+            testId="p08-bind-provider"
+            value={bindProviderId}
+            placeholder="暂不绑定，创建后再绑"
+            options={[
+              { value: "", label: "暂不绑定，创建后再绑" },
+              ...providers.map((x) => ({ value: x.id, label: x.name, hint: x.model ?? undefined })),
+            ]}
+            onChange={(id) => {
+              setBindProviderId(id);
+              setBindModel(providers.find((x) => x.id === id)?.model ?? "");
+            }}
+          />
+          {bindProvider ? (
+            <ModelSelect
+              value={bindModel}
+              options={bindProvider.model ? [bindProvider.model] : []}
+              onChange={setBindModel}
+              testId="p08-bind-model"
+              placeholder="填写或选择模型名"
+            />
+          ) : null}
+        </>
+      )}
+    </div>
+  );
 
   return (
     <section className="secondary-page page-push" data-testid="secondary-P08" data-page-id="P08">
@@ -356,11 +525,12 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 </div>
               );
             })() : null}
-            <button type="button" className="primary-button" data-testid="p08-template-use" disabled={!templatePreview}
-              onClick={() => { if (!templatePreview) return; setPendingDraft(templatePreview.build()); navigate("/friend-edit/new"); }}>
+            {bindingPicker}
+            <button type="button" className="primary-button p08-create-button" data-testid="p08-template-use" disabled={!templatePreview}
+              onClick={() => { if (!templatePreview) return; setPendingDraft(templatePreview.build(), pendingBinding()); navigate("/friend-edit/new"); }}>
               用这个模板创建
             </button>
-            <p className="hint-line">模板只是起点，人设、作息、说话方式都能改。</p>
+            <p className="hint-line p08-create-hint">模板只是起点，人设、作息、说话方式都能改。</p>
           </>
         ) : null}
 
@@ -384,17 +554,18 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 ))}
               </div>
             </div>
-            <button type="button" className="primary-button" data-testid="p08-blank-create"
+            {bindingPicker}
+            <button type="button" className="primary-button p08-create-button" data-testid="p08-blank-create"
               onClick={() => {
                 const d = emptyFriendDraft();
                 d.name = blank.name.trim();
                 d.remark = blank.remark.trim() || null;
                 d.signature = blank.signature.trim() || null;
                 d.groupName = blank.groupName || null;
-                setPendingDraft(d);
+                setPendingDraft(d, pendingBinding());
                 navigate("/friend-edit/new");
               }}>创建并编辑人设</button>
-            <p className="hint-line">创建后先绑定模型，才能开始聊天。</p>
+            <p className="hint-line p08-create-hint">{pendingBinding() ? "保存这位朋友后，将自动绑定所选模型。" : "也可以先不绑定模型，创建后再绑。"}</p>
           </div>
         ) : null}
 
@@ -406,6 +577,15 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               <span className="provider-row__text">
                 <span className="provider-row__name">导入人设文件（docx/md/txt）</span>
                 <span className="provider-row__meta">本地解析、不耗 Token，导入前先预览可改；上限 2MB</span>
+              </span>
+              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+            </button>
+            <button type="button" className="provider-row pressable"
+              onClick={() => deepseekFileInput.current?.click()} data-testid="p08-import-deepseek">
+              <Icon name="download" size={20} />
+              <span className="provider-row__text">
+                <span className="provider-row__name">导入 DeepSeek 对话（导出 zip）</span>
+                <span className="provider-row__meta">勾选会话合并到已有/新建朋友，图片语音视频一并导入；账号信息不读取</span>
               </span>
               <Icon name="chevron-right" size={18} className="entry-row__chevron" />
             </button>
@@ -464,6 +644,9 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
         <input ref={personaFileInput} type="file" accept=".md,.txt,.docx,text/markdown,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           aria-label="选择人设文件" hidden data-testid="p08-persona-file-input"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickPersonaFile(f); e.target.value = ""; }} />
+        <input ref={deepseekFileInput} type="file" accept=".zip,application/zip"
+          aria-label="选择 DeepSeek 导出 zip" hidden data-testid="p08-deepseek-file-input"
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickDeepSeekFile(f); e.target.value = ""; }} />
       </div>
 
       {importing ? <div className="saving-tip" data-testid="p08-importing">{importingLabel}</div> : null}
@@ -604,6 +787,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 ))}
               </div>
             ) : null}
+            {bindingPicker}
             <p className="hint-line">
               {preview.source === "persona"
                 ? "本地解析，未调用模型、不耗 Token；确认前可直接改上面各段。导入后需为朋友单独绑定模型。"
@@ -618,6 +802,136 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 {busy ? "导入中…" : "确认导入"}
               </button>
             </div>
+        </Sheet>
+      ) : null}
+
+      {dsParse && dsPlan ? (
+        <Sheet onClose={() => { if (!dsBusy) { setDsParse(null); setDsResult(null); } }}
+          testId="p08-deepseek-preview" tall closeOnMask={false} closeDisabled={dsBusy}
+          title={<>DeepSeek 导入预览</>}>
+          {dsResult ? (
+            <div data-testid="p08-deepseek-result">
+              <p className="hint-line">
+                导入完成：新建朋友 {dsResult.createdFriends} 位，写入 {dsResult.insertedRows} 条，
+                去重跳过 {dsResult.dedupedRows} 条，记忆抽取 {dsResult.memoryFedRows} 条
+                （每位朋友最近 {DEEPSEEK_LIMITS.memoryRowsPerFriend} 条文本，不灌全文）。
+              </p>
+              <div className="form-actions">
+                <button type="button" className="ghost-button" data-testid="p08-deepseek-done"
+                  onClick={() => { setDsParse(null); setDsResult(null); }}>完成</button>
+                {dsResult.friendIds.length >= 1 ? (
+                  <button type="button" className="primary-button" data-testid="p08-deepseek-view"
+                    onClick={() => replaceRoute(`/friend/${dsResult.friendIds[0]}`)}>
+                    查看朋友
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : (
+            <>
+              <p className="hint-line" data-testid="p08-deepseek-summary">
+                共 {dsParse.sessions.length} 个会话，已选 {dsSelectedSessions.length} 个 ·
+                主线消息 {dsSelectedSessions.reduce((n, x) => n + x.messageCount, 0)} 条 ·
+                合并后 {dsPlan.mergedRows} 条气泡，包内去重 {dsPlan.dedupedInPackage} 条 ·
+                媒体 图片 {dsPlan.mediaCounts.image} / 语音 {dsPlan.mediaCounts.voice} / 视频 {dsPlan.mediaCounts.video}，
+                跳过媒体 {dsPlan.mediaSkipped} 个（非媒体/超限/缺失）·
+                丢弃 工具片段 {dsPlan.toolDropped}、分支消息 {dsPlan.branchDropped}
+                {dsParse.missingSessions > 0 ? ` · 缺失会话 ${dsParse.missingSessions} 个` : ""}
+              </p>
+              {dsParse.warnings.map((w, i) => (
+                <p className="hint-line" key={`ds-warn-${i}`}>提醒：{w}</p>
+              ))}
+              <span className="field__label">选择要导入的会话</span>
+              <div className="entry-list" data-testid="p08-deepseek-sessions">
+                {dsParse.sessions.map((sess) => {
+                  const checked = dsSelected.includes(sess.id);
+                  return (
+                    <button type="button" key={sess.id} role="checkbox" aria-checked={checked}
+                      className="provider-row pressable" data-testid={`p08-deepseek-session-${sess.id}`}
+                      onClick={() => setDsSelected((prev) =>
+                        checked ? prev.filter((x) => x !== sess.id) : [...prev, sess.id])}>
+                      <Icon name={checked ? "check" : "circle-plus"} size={20} />
+                      <span className="provider-row__text">
+                        <span className="provider-row__name">{sess.title || "未命名会话"}</span>
+                        <span className="provider-row__meta">
+                          {sess.messageCount} 条消息 · {sess.rows.length} 条气泡
+                          {sess.mediaCounts.image + sess.mediaCounts.voice + sess.mediaCounts.video > 0
+                            ? ` · 媒体 ${sess.mediaCounts.image + sess.mediaCounts.voice + sess.mediaCounts.video} 个`
+                            : ""}
+                          {sess.mediaSkipped > 0 ? ` · 跳过媒体 ${sess.mediaSkipped} 个` : ""}
+                          {sess.branchDropped > 0 ? ` · 分支丢弃 ${sess.branchDropped} 条` : ""}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="field__label">导入到</span>
+              <div className="segmented" data-testid="p08-deepseek-mode">
+                <SegmentedThumb />
+                {([
+                  ["merge-new", "合并为新朋友"],
+                  ["merge-existing", "合并到已有朋友"],
+                  ["per-session", "每会话一位新朋友"],
+                ] as const).map(([v, label]) => (
+                  <button key={v} type="button"
+                    className={`segmented__item ${dsMode === v ? "is-active" : ""}`}
+                    data-testid={`p08-deepseek-mode-${v}`} aria-pressed={dsMode === v}
+                    onClick={() => setDsMode(v)}>{label}</button>
+                ))}
+              </div>
+              {dsMode === "merge-new" ? (
+                <label className="field"><span className="field__label">新朋友名字（重名自动加后缀）</span>
+                  <input className="field__input" value={dsNewName} maxLength={40} autoComplete="off"
+                    data-testid="p08-deepseek-new-name"
+                    onChange={(e) => setDsNewName(e.target.value)} /></label>
+              ) : null}
+              {dsMode === "merge-existing" ? (
+                dsFriends.length === 0 ? (
+                  <p className="hint-line" data-testid="p08-deepseek-no-friends">
+                    还没有已有朋友，请改选「合并为新朋友」。
+                  </p>
+                ) : (
+                  <SelectSheet
+                    title="选择已有朋友"
+                    ariaLabel="合并到的已有朋友"
+                    testId="p08-deepseek-existing"
+                    value={dsExistingId}
+                    placeholder="选择一位朋友"
+                    options={dsFriends.map((f) => ({
+                      value: f.id,
+                      label: f.remark || f.name,
+                      hint: f.remark ? f.name : undefined,
+                    }))}
+                    onChange={setDsExistingId}
+                  />
+                )
+              ) : null}
+              {dsMode === "per-session" ? (
+                <p className="hint-line">每个会话新建一位朋友，名字取会话标题（截 40 字，重名自动加后缀）。</p>
+              ) : null}
+              <p className="hint-line" data-testid="p08-deepseek-merge-stats">
+                {dsMode === "per-session"
+                  ? `将新建 ${dsPlan.groups.length} 位朋友、写入 ${dsPlan.mergedRows} 条（包内去重 ${dsPlan.dedupedInPackage} 条）。`
+                  : `所选会话按时间合并为一条记录：${dsPlan.mergedRows} 条（包内去重 ${dsPlan.dedupedInPackage} 条；与已有记录同时间同内容重复的，导入时一并跳过）。`}
+                记忆仅抽取每位朋友最近 {DEEPSEEK_LIMITS.memoryRowsPerFriend} 条文本
+                （预计 {dsPlan.groups.reduce((n, g) => n + g.memoryPlanned, 0)} 条），不灌全文、朋友间隔离。
+                账号信息（user.json）不读取、不落库。
+              </p>
+              {dsMode !== "per-session" ? bindingPicker : null}
+              <div className="form-actions">
+                <button type="button" className="ghost-button" disabled={dsBusy}
+                  data-testid="p08-deepseek-cancel"
+                  onClick={() => setDsParse(null)}>取消</button>
+                <button type="button" className={`primary-button${dsBusy ? " btn-loading" : ""}`}
+                  disabled={dsBusy || dsSelectedSessions.length === 0 || dsPlan.mergedRows === 0}
+                  data-testid="p08-deepseek-confirm"
+                  onClick={() => void confirmDeepSeekImport()}>
+                  {dsBusy ? "导入中…" : "确认导入"}
+                </button>
+              </div>
+            </>
+          )}
         </Sheet>
       ) : null}
 

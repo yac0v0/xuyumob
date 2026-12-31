@@ -33,7 +33,7 @@ import {
   type MemoryLayerStatsView,
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
-import { navHint } from "../lib/nav-hint";
+import { navHint, takeOpenBindingFor } from "../lib/nav-hint";
 import {
   isRestingEnabled,
   normalizeRestReply,
@@ -283,6 +283,14 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // P01 未绑定横幅直达绑定：详情就绪后自动打开绑定抽屉（只消费一次提示，
+  // 不是目标朋友也清掉，不残留到下次进详情误弹）。
+  useEffect(() => {
+    if (state !== "ready") return;
+    if (takeOpenBindingFor() === friendId) void openBinding();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openBinding 读当次 binding/providers 状态即可
+  }, [state, friendId]);
 
   const openBinding = async () => {
     setBindError(null);

@@ -8,6 +8,8 @@ export const navHint: {
   friendPageTab?: "blank" | "template" | "import" | "persona";
   /** P06「聊天背景」行：进入 P10 时定位到该朋友的单独聊天背景设置 */
   appearanceFriend?: string;
+  /** P01 未绑定横幅「去绑定」：进入该朋友 P06 后自动打开绑定模型抽屉 */
+  openBindingFor?: string;
 } = {};
 
 export function takeChatAnchor(): string | undefined {
@@ -19,5 +21,11 @@ export function takeChatAnchor(): string | undefined {
 export function takeFriendPageTab(): "blank" | "template" | "import" | "persona" | undefined {
   const v = navHint.friendPageTab;
   delete navHint.friendPageTab;
+  return v;
+}
+
+export function takeOpenBindingFor(): string | undefined {
+  const v = navHint.openBindingFor;
+  delete navHint.openBindingFor;
   return v;
 }

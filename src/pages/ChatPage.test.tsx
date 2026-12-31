@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatPage, contextLevel, MAX_MESSAGE_CHARS } from "./ChatPage";
+import { ChatPage, computeContextOccupancy, contextLevel, MAX_MESSAGE_CHARS } from "./ChatPage";
 import { navigate } from "../lib/router";
 
 const chatApiMock = vi.hoisted(() => ({
@@ -43,7 +43,7 @@ const m9ApiMock = vi.hoisted(() => ({
   promptPackDelete: vi.fn().mockResolvedValue(true),
   promptPackReorder: vi.fn().mockResolvedValue(undefined),
   promptPackSetEnabled: vi.fn().mockResolvedValue(true),
-  contextUsage: vi.fn().mockResolvedValue({ personaTokens: 300, memoryTokens: 120, historyTokens: 800, promptPackTokens: 0, thinkingTokens: 60, totalTokens: 1280, contextWindow: 128000, fromLastRound: false }),
+  contextUsage: vi.fn().mockResolvedValue({ personaTokens: 300, lorebookTokens: 45, memoryTokens: 120, historyTokens: 800, promptPackTokens: 0, thinkingTokens: 60, totalTokens: 1265, contextWindow: 128000, fromLastRound: false }),
   memoryStats: vi.fn().mockResolvedValue({ anchorCount: 2, activeCount: 3, ephemeralCount: 1, summaryCount: 1, lastInjectTokens: 120 }),
   memoryEntries: vi.fn().mockResolvedValue([]),
   memoryAnchorAdd: vi.fn().mockResolvedValue("m1"),
@@ -302,8 +302,9 @@ describe("M3 审计④⑥ 回归", () => {
     // 思考在组首行（a1）渲染，组末行（a2）不再挂思考
     expect(await screen.findByTestId("thinking-a1")).toBeTruthy();
     expect(screen.queryByTestId("thinking-a2")).toBeNull();
-    // 条上定版：左当前占用 457、右总极限 256K；输入+输出=本条消耗 553
-    expect(screen.getByTestId("chat-ctxbar-current").textContent).toContain("457");
+    // 条上：左当前占用=usageTotal 553（含输入 457+输出 96）、右总极限 256K
+    expect(screen.getByTestId("chat-ctxbar-current").textContent).toContain("553");
+    expect(screen.getByTestId("chat-ctxbar-current").textContent).not.toContain("457");
     expect(screen.getByTestId("chat-ctxbar-limit").textContent).toContain("总极限 256K");
     // 思考行无（非朋友发言）后缀，展开无前言
     expect(screen.getByTestId("thinking-a1").textContent).toContain("模型思考");
@@ -622,13 +623,16 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     fireEvent.click(screen.getByText("关闭"));
     fireEvent.click(screen.getByTestId("chat-context-bar"));
     const ctx = await screen.findByTestId("usage-detail");
-    expect(ctx.textContent).toContain("当前占用（真实用量，流式 usage 实时更新）");
-    expect(ctx.textContent).not.toContain("本轮输入"); // 1.0.18 明细无本轮行
+    expect(ctx.textContent).toContain("当前占用（含用户输入+AI 输出）：12.6K Token"); // usageTotal 12866 口径
+    expect(screen.getByTestId("usage-card-input").textContent).toContain("API 输入 12.2K");
+    expect(screen.getByTestId("usage-card-output").textContent).toContain("API 输出（含思考）386");
     expect(document.body.textContent).not.toContain("本对话累计");
-    const layers = await screen.findByTestId("usage-layers"); // 历史详情直接展开
-    await waitFor(() => expect(layers.textContent).toContain("人设与世界设定（估算，含已启用提示词包）：300 Token"));
-    expect(layers.textContent).toContain("记忆注入（估算，上限 600");
-    expect(layers.textContent).toContain("对话历史与摘要（估算，与发送同窗口）：800 Token");
+    await screen.findByTestId("usage-layers"); // 分项卡片直接展开
+    await waitFor(() => expect(screen.getByTestId("usage-card-persona").textContent).toContain("300 Token"));
+    expect(screen.getByTestId("usage-card-lorebook").textContent).toContain("世界书");
+    expect(screen.getByTestId("usage-card-lorebook").textContent).toContain("45 Token");
+    expect(screen.getByTestId("usage-card-memory").textContent).toContain("三层上限 600");
+    expect(screen.getByTestId("usage-card-history").textContent).toContain("800 Token");
   });
 
   it("聊天设置含记忆/查找/重新生成/清空，提示词包收高级；记忆抽屉诚实标注后端缺口", async () => {
@@ -1048,9 +1052,9 @@ describe("实机修复：真流式/思考折叠/占用实时/空段孤儿/发送
     // 正文两片真流式拼接，不被去重吞
     act(() => { stream(ev({ content: "你" })); stream(ev({ content: "好呀" })); });
     await waitFor(() => expect(screen.getByTestId("stream-bubble").textContent).toContain("你好呀"));
-    // 流式 usage 到达即更新占用条：左当前、右总极限
+    // 流式 usage 到达即更新占用条：左当前=usageTotal 1290（含输出）、右总极限
     act(() => { stream(ev({ usage: { prompt_tokens: 1234, completion_tokens: 56, total_tokens: 1290 } })); });
-    await waitFor(() => expect(screen.getByTestId("chat-ctxbar-current").textContent).toContain("1.2K"));
+    await waitFor(() => expect(screen.getByTestId("chat-ctxbar-current").textContent).toContain("1.3K"));
     expect(screen.getByTestId("chat-ctxbar-limit").textContent).toContain("总极限 256K");
   });
 
@@ -1091,5 +1095,181 @@ describe("实机修复：真流式/思考折叠/占用实时/空段孤儿/发送
     const entry = await screen.findByTestId("chat-thinking-entry");
     expect(entry.querySelector(".chat-topbar__model-name")?.textContent).toContain("deepseek");
     expect(entry.querySelector(".chat-topbar__tier")?.textContent).toContain("思考关闭");
+  });
+});
+
+describe("上下文真实占用（usageTotal/流式增量/打字估算）", () => {
+  const row = (over: Record<string, unknown>) => ({
+    id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好",
+    contentType: "text", status: "done", replyGroupId: "g1", usageInput: null,
+    usageOutput: null, usageTotal: null, usageSource: null, model: "mock-model",
+    meta: null, createdAt: 1, rowId: 1, ...over,
+  });
+  beforeEach(() => {
+    localStorage.clear();
+    chatEventMock.handlers = {};
+    chatApiMock.init.mockResolvedValue(baseInit());
+    chatApiMock.messages.mockResolvedValue([]);
+    chatApiMock.send.mockResolvedValue(undefined);
+  });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("纯函数：基数认 usageTotal，打字/流式估算叠加，live usage 到达归零防双计", () => {
+    const rows = [row({ usageInput: 980, usageOutput: 220, usageTotal: 1200 })] as never[];
+    const base = { rows, friendId: "f1", liveUsage: null, busy: false, draftText: "", streamText: "", streamReasoningEstimate: 0 };
+    expect(computeContextOccupancy(base).used).toBe(1200); // 含输出，非只取 usageInput 980
+    const typing = computeContextOccupancy({ ...base, draftText: "你好世界" }); // mock roughTokens=ceil(4/2)=2
+    expect(typing.used).toBe(1202);
+    expect(typing.hasEstimate).toBe(true);
+    expect(typing.pureEstimate).toBe(false);
+    const streaming1 = computeContextOccupancy({
+      ...base, busy: true,
+      rows: [...rows, row({ id: "u2", role: "user", content: "在吗", usageInput: null, usageOutput: null, usageTotal: null })] as never[],
+      streamText: "你好",
+    });
+    const streaming2 = computeContextOccupancy({
+      ...base, busy: true,
+      rows: [...rows, row({ id: "u2", role: "user", content: "在吗", usageInput: null, usageOutput: null, usageTotal: null })] as never[],
+      streamText: "你好呀，今天天气不错",
+      streamReasoningEstimate: 10,
+    });
+    expect(streaming1.used).toBe(1200 + 1 + 1); // 本轮用户估算 + 流式正文估算
+    expect(streaming2.used!).toBeGreaterThan(streaming1.used!); // 流式增量实时涨
+    const live = computeContextOccupancy({
+      ...base, busy: true, streamText: "你好呀，今天天气不错", streamReasoningEstimate: 10,
+      liveUsage: { input: 1300, output: 50, total: 1350, final: true },
+    });
+    expect(live.used).toBe(1350); // 落库认 API usage，估算不双计
+    expect(live.hasEstimate).toBe(false);
+    const noUsage = computeContextOccupancy({ ...base, rows: [row({})] as never[] });
+    expect(noUsage.used).toBeNull();
+    expect(noUsage.state).toBe("no-usage");
+  });
+
+  it("打字输入估算实时叠加并标注含估算，清空恢复 API 基数", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      row({ usageInput: 980, usageOutput: 220, usageTotal: 1200, usageSource: "api" }),
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a1");
+    const current = () => screen.getByTestId("chat-ctxbar-current").textContent ?? "";
+    expect(current()).toContain("1.2K"); // 1200 total，非输入 980
+    expect(current()).not.toContain("估算");
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "你".repeat(200) } });
+    // mock roughTokens=100，1200+100=1300→1.3K，标注含估算
+    await waitFor(() => expect(current()).toContain("1.3K"));
+    expect(screen.getByTestId("chat-ctxbar-estimate").textContent).toContain("含估算");
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "" } });
+    await waitFor(() => expect(current()).toContain("1.2K"));
+    expect(screen.queryByTestId("chat-ctxbar-estimate")).toBeNull();
+  });
+
+  it("生成中流式输出增量实时涨（标注估算），usage 到达换 usageTotal 且估算消失", async () => {
+    chatApiMock.init.mockResolvedValue(baseInit({ contextWindow: 262144 }));
+    chatApiMock.messages.mockResolvedValue([
+      row({ usageInput: 980, usageOutput: 220, usageTotal: 1200, usageSource: "api" }),
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a1");
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "在吗" } });
+    fireEvent.click(screen.getByTestId("chat-send"));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalled());
+    const stream = chatEventMock.handlers["chat://stream"];
+    const ev = (over: Record<string, unknown>) => ({
+      friendId: "f1", chunkId: "m2", content: "", index: 0, total: 1, isLast: false, ...over,
+    });
+    const current = () => screen.getByTestId("chat-ctxbar-current").textContent ?? "";
+    act(() => { stream(ev({ content: "你".repeat(200) })); }); // 正文估算 100
+    await waitFor(() => expect(current()).toContain("1.3K")); // 1200+用户1+正文100=1301
+    expect(screen.getByTestId("chat-ctxbar-estimate").textContent).toContain("含估算");
+    act(() => { stream(ev({ content: "好".repeat(200) })); }); // 再涨 100
+    await waitFor(() => expect(current()).toContain("1.4K")); // 1401
+    act(() => { stream(ev({ usage: { prompt_tokens: 1300, completion_tokens: 210, total_tokens: 1510 } })); });
+    await waitFor(() => expect(current()).toContain("1.5K")); // 认 API total 1510
+    expect(screen.queryByTestId("chat-ctxbar-estimate")).toBeNull();
+    expect(screen.getByTestId("chat-ctxbar-limit").textContent).toContain("总极限 256K");
+  });
+});
+
+describe("流式平滑吐字（delta 缓冲/replace 不回退/finish 排空收尾）", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    chatEventMock.handlers = {};
+    chatApiMock.init.mockResolvedValue(baseInit());
+    chatApiMock.messages.mockResolvedValue([]);
+    chatApiMock.send.mockResolvedValue(undefined);
+  });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  async function startStream() {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "在吗" } });
+    fireEvent.click(screen.getByTestId("chat-send"));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalled());
+    const stream = chatEventMock.handlers["chat://stream"];
+    const finished = chatEventMock.handlers["chat://finished"];
+    const ev = (over: Record<string, unknown>) => ({
+      friendId: "f1", chunkId: "m1", content: "", index: 0, total: 1, isLast: false, ...over,
+    });
+    return { stream, finished, ev };
+  }
+
+  it("整块 delta 不一帧砸出：先逐字、最终全文不丢字", async () => {
+    const { stream, ev } = await startStream();
+    const full = "这是一整块到达的回复内容，需要逐字平滑吐出来而不是整块砸在气泡里，读起来才顺。";
+    act(() => { stream(ev({ content: full })); });
+    // 同步帧内不得整块上屏（显示端从 0 小步进追赶）
+    expect(screen.queryByTestId("stream-bubble")?.textContent ?? "").not.toContain(full);
+    await waitFor(
+      () => expect(screen.getByTestId("stream-bubble").textContent).toContain(full),
+      { timeout: 3000 },
+    );
+  });
+
+  it("replace 分条不回退重播：已吐全文分条后三条都在", async () => {
+    const { stream, ev } = await startStream();
+    const parts = ["第一句在这里。", "第二句也来了。", "第三句收尾啦。"];
+    act(() => { stream(ev({ content: parts.join("") })); });
+    await waitFor(
+      () => expect(screen.getByTestId("stream-bubble").textContent).toContain(parts.join("")),
+      { timeout: 3000 },
+    );
+    act(() => {
+      parts.forEach((content, index) => {
+        stream(ev({ content, index, total: parts.length, isLast: index === parts.length - 1, replace: true }));
+      });
+    });
+    const bubble = screen.getByTestId("stream-bubble");
+    for (const part of parts) expect(bubble.textContent).toContain(part);
+    expect(bubble.querySelectorAll(".msg-bubble--streaming")).toHaveLength(3);
+  });
+
+  it("finished 有积压先排空收尾：busy 保持吐完，再清流换落库行", async () => {
+    const { stream, finished, ev } = await startStream();
+    const full = "生成已经结束但显示端还有积压，这段尾巴必须先逐字吐完才能换成落库气泡，不能直接清掉。";
+    const initCallsBefore = chatApiMock.init.mock.calls.length;
+    act(() => {
+      stream(ev({ content: full }));
+      finished({ friendId: "f1", status: "done", rows: [] });
+    });
+    // 收尾排空期间仍 busy（停止钮在），流不被立即清掉
+    expect(screen.getByTestId("chat-stop")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByTestId("stream-bubble")).toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull(), { timeout: 3000 });
+    // 排空后确实重新 load 落库行
+    expect(chatApiMock.init.mock.calls.length).toBeGreaterThan(initCallsBefore);
+  });
+
+  it("stopped 保留已收全文（不只已吐部分）并落停止占位", async () => {
+    const { stream, finished, ev } = await startStream();
+    const full = "停止瞬间已经收到的全文都应该保留下来，哪怕显示端还没逐字吐到尾巴这里。";
+    act(() => {
+      stream(ev({ content: full }));
+      finished({ friendId: "f1", status: "stopped", rows: [] });
+    });
+    await waitFor(() => expect(screen.queryByTestId("stream-bubble")).toBeNull());
+    expect(document.body.textContent).toContain(full);
+    expect(document.body.textContent).toContain("（已停止生成）");
   });
 });

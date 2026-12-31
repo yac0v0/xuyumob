@@ -959,6 +959,7 @@ fn usage_summary_counts_soft_deleted_rows() {
             conversation_id: &cid,
             role: "assistant",
             content: "回复",
+            content_type: "text",
             status: "done",
             reply_group_id: None,
             usage_input: Some(10),

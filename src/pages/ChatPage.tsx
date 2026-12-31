@@ -22,6 +22,7 @@ import {
   parseMemoryTokenBudget,
   parseRecentRounds,
   parseSummaryTokenBudget,
+  roughTokens,
   type ChatFinishedEvent,
   type ChatInitView,
   type ChatMessageRow,
@@ -63,6 +64,7 @@ import { compressImage } from "../lib/image";
 import { claimVoice, stopAllVoice } from "../lib/voice-bus";
 import { highlightParts } from "../lib/search-highlight";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
+import { advanceStreamShown, graphemeCount, sliceChunksByCount } from "../lib/stream-smooth";
 
 // ---------------------------------------------------------------------------
 // 小工具
@@ -83,6 +85,143 @@ export function contextLevel(used: number | null, window: number | null): "norma
   if (used == null || !window) return "normal";
   const ratio = used / window;
   return ratio > 0.9 ? "danger" : ratio > 0.7 ? "warn" : "normal";
+}
+
+/** 流式 usage：final=true 为服务商本轮真实用量（输入+输出）；
+ *  final 缺省为重新生成时的输入基线，输出仍靠流式增量估算往上加。 */
+export interface LiveUsage {
+  input: number;
+  output: number;
+  total: number;
+  final?: boolean;
+}
+
+export interface ContextOccupancy {
+  /** 左数：当前占用。落库/流式认 API usageTotal（含用户输入+AI 输出）；
+   *  usage 未到前叠加本轮输入与流式输出估算实时涨，打字草稿估算同样叠加。 */
+  used: number | null;
+  /** API 基数（usageTotal 或输入+输出），无真实用量时为 null */
+  baseUsed: number | null;
+  /** 最近一轮 API 输入（重新生成中为基线输入），未返回拆分时为 null */
+  input: number | null;
+  /** 最近一轮 API 输出（含思考），未返回/生成中未到时为 null */
+  output: number | null;
+  /** usage 基数之后新增用户消息的估算（本轮已发输入） */
+  pendingInputEstimate: number;
+  /** usage 基数之后新增 AI 消息的估算（无 usage 落库的回复/停止保留部分） */
+  pendingOutputEstimate: number;
+  /** 生成中流式输出增量估算（正文+思考，usage 到达后归零防双计） */
+  streamEstimate: number;
+  /** 输入框草稿（含引用）估算，打字实时涨 */
+  draftEstimate: number;
+  /** 左数里含估算成分（UI 必须标注「估算」） */
+  hasEstimate: boolean;
+  /** 左数全部为估算（尚无任何 API usage 基数） */
+  pureEstimate: boolean;
+  state: "never" | "no-usage" | "stopped" | "failed" | "ok";
+}
+
+type OccupancyRow = Pick<
+  ChatMessageRow,
+  "friendId" | "role" | "content" | "contentType" | "status" | "usageInput" | "usageOutput" | "usageTotal" | "meta"
+>;
+
+/** 待计行估算：只算文本行，附件/表情 data URL 不按字符数冒充 Token；
+ *  引用段随用户行 meta.quote 一并估算，「已停止生成」占位行不计。 */
+function pendingRowEstimate(row: OccupancyRow): number {
+  if (row.contentType && row.contentType !== "text") return 0;
+  if (row.content.startsWith("data:")) return 0;
+  let extra = 0;
+  if (row.meta) {
+    try {
+      const meta = JSON.parse(row.meta) as { quote?: unknown; stopped?: unknown };
+      if (meta.stopped === true) return 0;
+      if (typeof meta.quote === "string") extra = roughTokens(meta.quote);
+    } catch { /* meta 损坏只算正文 */ }
+  }
+  return roughTokens(row.content) + extra;
+}
+
+/**
+ * 上下文真实占用口径（每角色独立，只认当前朋友的行）：
+ * - 基数 = 最近一轮 API usageTotal（用户输入+AI 输出全含；total 缺失时输入+输出），
+ *   流式 usage 一到立即换新基数，落库行同源不跳变；
+ * - 生成中 usage 未到：基数 + 本轮已发用户输入估算 + 流式输出增量估算，实时涨；
+ * - 打字草稿估算随时叠加；以上估算成分 UI 标注「估算」，落库后认 API usage 归零；
+ * - 无任何 usage 基数且不在生成、没打字时 used=null，走状态文案不编数字。
+ */
+export function computeContextOccupancy(args: {
+  rows: OccupancyRow[];
+  friendId: string;
+  liveUsage: LiveUsage | null;
+  busy: boolean;
+  draftText: string;
+  streamText: string;
+  streamReasoningEstimate: number;
+}): ContextOccupancy {
+  const { rows, friendId, liveUsage, busy } = args;
+  let baseUsed: number | null = null;
+  let input: number | null = null;
+  let output: number | null = null;
+  let usageIndex = -1;
+  let hasAssistant = false;
+  let lastAssistantStatus: string | null = null;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.friendId !== friendId) continue;
+    if (row.role !== "assistant") continue;
+    if (!hasAssistant) {
+      hasAssistant = true;
+      lastAssistantStatus = row.status;
+    }
+    if (row.usageTotal != null || row.usageInput != null || row.usageOutput != null) {
+      usageIndex = i;
+      baseUsed = row.usageTotal ?? (row.usageInput ?? 0) + (row.usageOutput ?? 0);
+      input = row.usageInput;
+      output = row.usageOutput;
+      break;
+    }
+  }
+  if (liveUsage) {
+    baseUsed = liveUsage.total;
+    input = liveUsage.input;
+    output = liveUsage.final ? liveUsage.output : null;
+  }
+  // 基数之后新增的行（本轮用户输入/无 usage 的 AI 回复）估算叠加；
+  // liveUsage 在场说明本轮输入已计入基数，不再叠加防双计；
+  // 无基数且空闲时不拿历史文本估算冒充真实占用（走状态文案）。
+  let pendingInputEstimate = 0;
+  let pendingOutputEstimate = 0;
+  if (!liveUsage && (baseUsed != null || busy)) {
+    for (let i = usageIndex + 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.friendId !== friendId) continue;
+      if (row.role === "user") pendingInputEstimate += pendingRowEstimate(row);
+      else if (row.role === "assistant") pendingOutputEstimate += pendingRowEstimate(row);
+    }
+  }
+  const streamEstimate =
+    busy && !liveUsage?.final
+      ? roughTokens(args.streamText) + Math.max(0, args.streamReasoningEstimate)
+      : 0;
+  const draftEstimate = roughTokens(args.draftText);
+  const estimateSum = pendingInputEstimate + pendingOutputEstimate + streamEstimate + draftEstimate;
+  const used = baseUsed != null ? baseUsed + estimateSum : estimateSum > 0 ? estimateSum : null;
+  const state: ContextOccupancy["state"] =
+    used != null ? "ok" : !hasAssistant ? "never" : lastAssistantStatus === "stopped" ? "stopped" : lastAssistantStatus === "failed" ? "failed" : "no-usage";
+  return {
+    used,
+    baseUsed,
+    input,
+    output,
+    pendingInputEstimate,
+    pendingOutputEstimate,
+    streamEstimate,
+    draftEstimate,
+    hasEstimate: estimateSum > 0,
+    pureEstimate: baseUsed == null && used != null,
+    state,
+  };
 }
 
 /** 定版日分隔（Demo .daysep「昨天 22:14」「今天 21:30」）：按自然日分隔，
@@ -180,10 +319,9 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   quietEnd: "08:00",
 };
 
-/** 分条呈现间隔（ms）：P14「分条回复节奏」消费点。 */
-export function splitRevealDelay(pace: ChatPrefs["splitPace"]): number {
-  return pace === "fast" ? 120 : pace === "slow" ? 600 : 300;
-}
+/** P14「分条回复节奏（打字节奏）」消费点：pace 决定平滑吐字速率
+ *  （lib/stream-smooth 的 streamPaceRate），分条随吐字逐条出现，
+ *  不再按间隔整条冒出（旧 revealCount 整块呈现 + replace 后回退重播）。 */
 
 /** 气泡内引用块数据。后端 meta.quote 带 id/作者（M9③ 发送时传入），
  *  原消息删除后后端补 quoteDeleted；旧消息缺 id 时按文本匹配原消息。 */
@@ -200,6 +338,8 @@ export interface AttachMeta {
   name?: string;
   size?: number;
   durationSecs?: number | null;
+  /** 视频封面 data URL（DeepSeek 导入时前端截首帧；无封面时占位块） */
+  poster?: string;
 }
 
 export function parseAttachMeta(metaJson: string | null): AttachMeta | null {
@@ -219,6 +359,7 @@ export function attachLabel(row: Pick<ChatMessageRow, "content" | "contentType" 
   switch (kind) {
     case "voice": return `[语音]${a?.durationSecs ? ` ${Math.round(a.durationSecs)} 秒` : ""}`;
     case "image": case "camera": return "[图片]";
+    case "video": return "[视频]";
     case "file": return `[文件] ${a?.name ?? ""}`.trim();
     case "location": return `[位置] ${a?.name ?? ""}`.trim();
     default: return null;
@@ -359,6 +500,7 @@ const MessageBubble = memo(function MessageBubble({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const releaseVoice = useRef<(() => void) | null>(null);
   const [imageOpen, setImageOpen] = useState(false);
+  const [videoOpen, setVideoOpen] = useState(false);
   useEffect(() => () => {
     audioRef.current?.pause(); audioRef.current = null;
     releaseVoice.current?.(); releaseVoice.current = null;
@@ -528,6 +670,30 @@ const MessageBubble = memo(function MessageBubble({
             {imageOpen ? (
               <Sheet tall title={<>图片</>} testId={`image-viewer-${row.id}`} onClose={() => setImageOpen(false)}>
                 <img src={row.content} alt="消息图片大图" className="image-viewer__img" onError={hideBrokenImg} />
+              </Sheet>
+            ) : null}
+          </>
+        ) : bubble.attach?.kind === "video" ? (
+          <>
+            {quoteEl}
+            <button
+              type="button"
+              className={`msg-bubble msg-bubble--video ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
+              data-testid={`video-${row.id}`}
+              aria-label="视频，点按播放"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setVideoOpen(true)}
+            >
+              {bubble.attach.poster ? (
+                <img src={bubble.attach.poster} alt="" loading="lazy" decoding="async" onError={hideBrokenImg} />
+              ) : (
+                <span className="msg-video__placeholder" aria-hidden="true" />
+              )}
+              <span className="msg-video__play" aria-hidden="true">▶</span>
+            </button>
+            {videoOpen ? (
+              <Sheet tall title={<>视频</>} testId={`video-viewer-${row.id}`} onClose={() => setVideoOpen(false)}>
+                <video src={row.content} controls autoPlay playsInline className="video-viewer__video" />
               </Sheet>
             ) : null}
           </>
@@ -707,14 +873,19 @@ export function ChatPage({
   const avatarTapRef = useRef<{ key: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  // streamBubbles = 已收到的目标全文（分条）；显示端只吐到 streamShown 字素，
+  // delta 整块到达也逐字平滑呈现（lib/stream-smooth），不整块砸出。
   const [streamBubbles, setStreamBubbles] = useState<string[]>([]);
-  // P14（M4 审计① P1）：「分条回复节奏」消费——分条按 pace 间隔逐条呈现，最后一条实时打字。
-  const [revealCount, setRevealCount] = useState(0);
+  const [streamShown, setStreamShown] = useState(0);
+  // finished 已到但显示端还有积压：加速排空后再换落库行（期间 busy 保持，防新一轮串话）
+  const [streamDraining, setStreamDraining] = useState(false);
   const [streamReasoning, setStreamReasoning] = useState("");
   // 流式思考默认折叠（与落库思考同口径），点开看真实 reasoning
   const [streamThinkOpen, setStreamThinkOpen] = useState(false);
   // 流式 usage 实时占用：usage 事件一到即更新占用条左数，不等 finished 落库
-  const [liveUsage, setLiveUsage] = useState<{ input: number; output: number; total: number } | null>(null);
+  const [liveUsage, setLiveUsage] = useState<LiveUsage | null>(null);
+  // 流式思考增量估算累计（思考展示只留尾部 4000 字，占用估算须按增量累计才持续涨）
+  const [streamReasoningEstimate, setStreamReasoningEstimate] = useState(0);
   // 最终分条 replace 已到达标记：短回复不再按首片碎片缓冲
   const [streamFinal, setStreamFinal] = useState(false);
   // 生成等待秒数（typing/思考占位行显示，缓冲期间不干等）
@@ -875,6 +1046,27 @@ export function ChatPage({
   useEffect(() => {
     streamBubblesRef.current = streamBubbles;
   }, [streamBubbles]);
+  // 平滑吐字驱动状态（ref 为准，state 只供渲染）：已吐字素/速率结转/
+  // finished 待排空收尾/流代次（切会话/停止后旧收尾作废）/贴底跟随帧合并。
+  const streamShownRef = useRef(0);
+  const streamCarryRef = useRef(0);
+  const streamGenRef = useRef(0);
+  const pendingFinishRef = useRef<{ gen: number; complete: () => void } | null>(null);
+  const followRafRef = useRef(0);
+  const resetStreamDisplay = useCallback(() => {
+    streamGenRef.current += 1;
+    pendingFinishRef.current = null;
+    streamShownRef.current = 0;
+    streamCarryRef.current = 0;
+    setStreamShown(0);
+    setStreamDraining(false);
+  }, []);
+  const completePendingFinish = useCallback(() => {
+    const pending = pendingFinishRef.current;
+    if (!pending) return;
+    pendingFinishRef.current = null;
+    if (pending.gen === streamGenRef.current) pending.complete();
+  }, []);
   // 等待秒数：busy 起每秒跳一格（typing/思考占位行显示），结束归零
   useEffect(() => {
     if (!busy) { setWaitSecs(0); return; }
@@ -1274,8 +1466,10 @@ export function ChatPage({
     setStreamThinkOpen(false);
     setStreamFinal(false);
     setLiveUsage(null);
+    setStreamReasoningEstimate(0);
     setRetryHint(null);
-    setRevealCount(0);
+    streamBubblesRef.current = [];
+    resetStreamDisplay();
     seenChunksRef.current = new Set();
     const un1 = onChatEvent<ChatStreamEvent>("chat://stream", (e) => {
       if (e.friendId !== friendId) return;
@@ -1287,10 +1481,12 @@ export function ChatPage({
       // 流式 usage 实时消费：占用条左数立即更新（真用量，不估算），
       // 先于去重处理，usage 事件不被同 chunkId 吞掉。
       if (e.usage) {
+        // 服务商真实用量（含输入+输出）：左数换 usageTotal 口径，估算成分归零防双计
         setLiveUsage({
           input: e.usage.prompt_tokens,
           output: e.usage.completion_tokens,
           total: e.usage.total_tokens,
+          final: true,
         });
       }
       // 真流式去重：chunkId 是整轮消息 id（所有 delta 共用），只按它去重
@@ -1302,34 +1498,41 @@ export function ChatPage({
       seenChunksRef.current.add(dedupKey);
       setRetryHint(null);
       if (e.reasoning) {
-        // 思考流总量上限：只保留尾部 4000 字（展示只取尾部），防超长思考撑爆内存/渲染。
+        // 思考流总量上限：只保留尾部 4000 字（展示只取尾部），防超长思考撑爆内存/渲染；
+        // 占用估算按增量累计（输出含思考），不随展示截断停涨。
         const chunk = e.reasoning.slice(-4000);
         setStreamReasoning((prev) => (prev + chunk).slice(-4000));
+        setStreamReasoningEstimate((prev) => prev + roughTokens(e.reasoning ?? ""));
         return;
       }
       // 空内容事件（首字信号/usage-only）不进气泡，防空泡
       if (!e.content && !e.replace) return;
       if (e.replace) setStreamFinal(true);
-      setStreamBubbles((prev) => {
-        const next = [...prev];
-        while (next.length <= (e.replace ? e.index : 0)) next.push("");
-        const target = e.replace ? e.index : 0;
-        next[target] = e.replace ? e.content : (next[target] ?? "") + e.content;
-        return next;
-      });
+      // 目标全文同步进 ref（不等渲染 effect）：同 tick 紧跟的 finished/stopped
+      // 按完整已收文本算积压/保留，不丢最后一片。显示端由平滑驱动追赶。
+      const next = [...streamBubblesRef.current];
+      while (next.length <= (e.replace ? e.index : 0)) next.push("");
+      const target = e.replace ? e.index : 0;
+      next[target] = e.replace ? e.content : (next[target] ?? "") + e.content;
+      streamBubblesRef.current = next;
+      setStreamBubbles(next);
     });
     const un2 = onChatEvent<ChatFinishedEvent>("chat://finished", (e) => {
       if (e.friendId !== friendId) return;
-      setBusy(false);
       setRetryHint(null);
-      setStreamThinkOpen(false);
-      setStreamFinal(false);
       // M5 修复轮 P1-34：停止保留部分输出并落占位行（旧 reload 把停止瞬间的流式
-      // 输出冲掉、且无任何「已停止」标识）。
+      // 输出冲掉、且无任何「已停止」标识）。保留已收全文（不只已吐出的部分，不丢字），
+      // 并作废可能在途的 done 排空收尾，防其 load 冲掉停止行。
       if (e.status === "stopped") {
+        setBusy(false);
+        setStreamThinkOpen(false);
+        setStreamFinal(false);
+        setStreamReasoningEstimate(0);
         const kept = cleanBubbleChunks(streamBubblesRef.current);
+        streamBubblesRef.current = [];
         setStreamBubbles([]);
         setStreamReasoning("");
+        resetStreamDisplay();
         const stamp = Date.now();
         setBubbles((prev) => [
           ...prev,
@@ -1375,9 +1578,8 @@ export function ChatPage({
         scrollToBottom(true);
         return;
       }
-      setStreamBubbles([]);
-      setStreamReasoning("");
       // P14（M4 审计① P1）：提示音与系统通知真实消费（开关/免打扰/权限共同决定行为）。
+      // 通知按 finished 即时发；清流/换落库行等显示端排空后再做（见下方收尾）。
       const p = prefsRef.current;
       if (e.status === "done" && !inQuietHours(new Date(), p.quietStart, p.quietEnd)) {
         const last = [...e.rows].reverse().find((r) => r.role === "assistant");
@@ -1401,12 +1603,38 @@ export function ChatPage({
             .catch(() => undefined);
         }
       }
-      // 审计⑥（M3）：finished 不强制拉回——仅用户近底时才滚到底。
-      void load()
-        .then(() => {
-          if (nearBottomRef.current) scrollToBottom(true);
-        })
-        .catch(() => undefined);
+      // 收尾：done 且显示端还有积压时先加速排空吐完，再清流换落库行——
+      // 直接清会把未吐尾巴整块砸成落库气泡（或看似丢字）；排空期间 busy
+      // 保持（输入/重发仍锁，防新一轮 delta 串进旧目标），思考行不提前折叠跳版。
+      // failed 立即收尾（错误占位不等吐字）；减弱动态直接收尾。
+      const completeFinish = () => {
+        // 先 load 落库行再清流：同帧清流会让刚吐完的尾巴没 paint 就消失、
+        // load 返回前回复闪空。load 失败也清（不卡 busy/流残留）；
+        // 期间切会话（代次变化）则不误清新会话状态。
+        const gen = streamGenRef.current;
+        void load()
+          .catch(() => undefined)
+          .then(() => {
+            if (gen !== streamGenRef.current) return;
+            setBusy(false);
+            setStreamThinkOpen(false);
+            setStreamFinal(false);
+            setStreamReasoningEstimate(0);
+            streamBubblesRef.current = [];
+            setStreamBubbles([]);
+            setStreamReasoning("");
+            resetStreamDisplay();
+            // 审计⑥（M3）：finished 不强制拉回——仅用户近底时才滚到底。
+            if (nearBottomRef.current) scrollToBottom(true);
+          });
+      };
+      const backlog = graphemeCount(streamBubblesRef.current.join("")) - streamShownRef.current;
+      if (e.status === "done" && backlog > 0 && !prefersReducedMotion()) {
+        pendingFinishRef.current = { gen: streamGenRef.current, complete: completeFinish };
+        setStreamDraining(true);
+        return;
+      }
+      completeFinish();
     });
     return () => {
       void un1.then((u) => u());
@@ -1446,6 +1674,15 @@ export function ChatPage({
     persistDraft(next, quote);
   };
 
+  // 流式目标/碎片缓冲（渲染区共用）：首片英文碎片或半截 think 标签先不闪成
+  // 小气泡、也不提前吐字，等下一片判定（后端泄漏缓冲同口径）；最终分条或
+  // finished 排空时不缓冲。缓冲期间显示端停在原地，解除后从头逐字吐。
+  const streamJoinedText = streamBubbles.join("");
+  const streamTargetCount = useMemo(() => graphemeCount(streamJoinedText), [streamJoinedText]);
+  const streamBuffered =
+    busy && !streamFinal && !streamDraining && streamJoinedText.trim().length > 0 &&
+    (/^[A-Za-z]{1,3}$/.test(streamJoinedText.trim()) || /^<\/?[A-Za-z]*$/.test(streamJoinedText.trim()));
+
   // ---- 滚动（审计⑨：只在近底时自动滚动） ----
   const onScroll = () => {
     const el = scrollRef.current;
@@ -1461,11 +1698,23 @@ export function ChatPage({
     }
   };
 
-  // 贴底跟随：新消息落库/流式增量/思考行变化时滚底；用户上滑看历史不拉回
+  // 贴底跟随：只跟已吐出的高度（streamShown，不是目标全文），单 rAF 合并、
+  // 瞬时贴底（逐字小步增长，底边平滑上移不跳滚）。不用 scrollToBottom：
+  // 它双 rAF 排队 + 续命 600ms 程序滚动窗，流式期间用户上滑会被反复拉回。
+  // 本跟随不设程序滚动窗（自身 scroll 事件 distance≈0 不误解除贴底），
+  // 用户上滑离底 >120px 立即解除、跟随即停，看历史不拉回。
   useEffect(() => {
-    if (pinnedRef.current) scrollToBottom(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 贴底跟随只看消息/流式变化，scrollToBottom 为稳定回调
-  }, [bubbles.length, streamBubbles, streamReasoning, busy]);
+    if (!pinnedRef.current || followRafRef.current) return;
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = 0;
+      const el = scrollRef.current;
+      if (!el || !pinnedRef.current) return;
+      el.scrollTop = el.scrollHeight;
+    });
+  }, [bubbles.length, streamShown, streamReasoning, busy]);
+  useEffect(() => () => {
+    if (followRafRef.current) cancelAnimationFrame(followRafRef.current);
+  }, []);
 
   // 键盘弹起/收起（visualViewport 变化）时贴底保持最新消息可见
   useEffect(() => {
@@ -1477,19 +1726,66 @@ export function ChatPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 键盘监听只挂一次，回调经 ref 读贴底状态
   }, []);
 
-  // P14（M4 审计① P1）：「分条回复节奏」消费——按 pace 间隔逐条呈现分条。
+  // 平滑吐字驱动（P14 节奏偏好 = 打字速率）：rAF 小步进追赶目标全文，
+  // 120ms 看门狗兜底 rAF 暂停（切后台）时仍推进、finished 收尾不卡死；
+  // 帧间隔在 lib 内钳制，切回前台不一帧补齐。replace/finished 排空加速。
   useEffect(() => {
-    if (streamBubbles.length === 0) {
-      setRevealCount(0);
+    if (streamTargetCount <= streamShownRef.current) {
+      // 目标被 replace 改短：钳到目标全文；待排空收尾在此完成。
+      if (streamShownRef.current !== streamTargetCount) {
+        streamShownRef.current = streamTargetCount;
+        streamCarryRef.current = 0;
+        setStreamShown(streamTargetCount);
+      }
+      completePendingFinish();
       return;
     }
-    if (revealCount >= streamBubbles.length) return;
-    const timer = setTimeout(
-      () => setRevealCount((c) => Math.min(c + 1, streamBubbles.length)),
-      splitRevealDelay(prefs.splitPace),
-    );
-    return () => clearTimeout(timer);
-  }, [streamBubbles.length, revealCount, prefs.splitPace]);
+    if (streamBuffered) return;
+    if (prefersReducedMotion()) {
+      streamShownRef.current = streamTargetCount;
+      streamCarryRef.current = 0;
+      setStreamShown(streamTargetCount);
+      completePendingFinish();
+      return;
+    }
+    let cancelled = false;
+    let raf = 0;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let last = performance.now();
+    const schedule = () => {
+      watchdog = setTimeout(() => step(performance.now()), 120);
+      raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(step) : 0;
+    };
+    const step = (now: number) => {
+      if (cancelled) return;
+      if (raf) cancelAnimationFrame(raf);
+      if (watchdog) clearTimeout(watchdog);
+      const elapsed = now - last;
+      last = now;
+      const r = advanceStreamShown({
+        shown: streamShownRef.current,
+        carry: streamCarryRef.current,
+        target: streamTargetCount,
+        elapsedMs: elapsed,
+        pace: prefs.splitPace,
+        finishing: streamFinal || streamDraining,
+      });
+      streamShownRef.current = r.shown;
+      streamCarryRef.current = r.carry;
+      if (r.step > 0) setStreamShown(r.shown);
+      if (r.done) {
+        completePendingFinish();
+        return;
+      }
+      schedule();
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (raf) cancelAnimationFrame(raf);
+      if (watchdog) clearTimeout(watchdog);
+    };
+  }, [streamTargetCount, streamBuffered, streamFinal, streamDraining, prefs.splitPace, friendId, completePendingFinish]);
 
   // ---- 发送（审计①：未绑模型三处守卫） ----
   const guardBound = (): boolean => {
@@ -1539,6 +1835,9 @@ export function ChatPage({
     if (!guardBound()) return;
     if (restSendBlocked()) return; // 输入保留，不清空草稿；被拦截不占防连点锁
     if (!lockAction("send")) return;
+    // 新一轮：清上一轮流式 usage，占用回到落库基数+本轮输入/流式输出估算实时涨
+    setLiveUsage(null);
+    setStreamReasoningEstimate(0);
     const quoteText = clearInput ? quote : null;
     const quoteTargetId = clearInput ? quoteId : null;
     const quoteTargetRole = clearInput ? quoteRole : null;
@@ -1622,6 +1921,12 @@ export function ChatPage({
     if (!guardBound()) return;
     if (!row.replyGroupId) return;
     if (!lockAction(`retry-${row.replyGroupId}`)) return;
+    // 重新生成：基线只认本轮 API 输入，旧输出不重复计，新输出流式估算往上加，
+    // 本轮 usage 到达后换 usageTotal。
+    setLiveUsage(row.usageInput != null
+      ? { input: row.usageInput, output: 0, total: row.usageInput }
+      : null);
+    setStreamReasoningEstimate(0);
     setBusy(true);
     try {
       await chatApi.retry(friendId, row.replyGroupId);
@@ -1902,52 +2207,28 @@ export function ChatPage({
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery, runSearch]);
 
-  // ---- 上下文条口径（1.0.18）：每角色独立——只认当前朋友自己的消息行；
-  // 占用分子 = 最近一轮真实 usageInput（上轮输入，与气泡下「本条消耗」同源
-  // 对账：输入 + 输出 = 消耗），不做本地估算。无 usage 拆状态文案，不借
-  // 「发送后显示」说假话：没发过 / 发过但服务商未返回用量 / 已停止未返回。
-  // 窗口：已保存（绑定覆盖→服务商配置，后端 chat_init 已回退）> 内置标注表 > 未知，
-  // 来源明示。点条开历史详情（人设/记忆/历史分层，无本轮行）。
+  // ---- 上下文条口径：每角色独立，左=当前真实占用（含用户输入+AI 输出，
+  // usageTotal 口径），右=总极限+百分比。生成中 usage 未到时本轮输入与
+  // 流式输出增量估算实时叠加，打字草稿估算叠加，均标注估算；落库认 API
+  // usage。无基数无估算时拆状态文案。窗口：已保存 > 内置标注表 > 未知。
+  // 点条开分项卡片（人设/世界书/记忆/历史/输入/输出）。
   const contextEstimate = useMemo(() => {
-    let used: number | null = null;
-    let output: number | null = null;
-    let total: number | null = null;
-    let hasAssistant = false;
-    let lastAssistantStatus: string | null = null;
-    for (let i = bubbles.length - 1; i >= 0; i--) {
-      const row = bubbles[i].row;
-      if (row.friendId !== friendId) continue; // 每角色独立：上一位的行不串进来
-      if (row.role !== "assistant") continue;
-      if (!hasAssistant) {
-        hasAssistant = true;
-        lastAssistantStatus = row.status;
-      }
-      if (row.usageInput != null) {
-        used = row.usageInput;
-        output = row.usageOutput;
-        total = row.usageTotal;
-        break;
-      }
-    }
-    // 流式 usage 实时优先：本轮 usage 一到，占用左数立即换新（不等落库）；
-    // 落库行 usage 与之同源，finished 后数值不变、无跳变。
-    if (liveUsage) {
-      used = liveUsage.input;
-      output = liveUsage.output;
-      total = liveUsage.total;
-    }
+    const occupancy = computeContextOccupancy({
+      rows: bubbles.map((b) => b.row),
+      friendId,
+      liveUsage,
+      busy,
+      draftText: input + (quote ?? ""),
+      streamText: streamBubbles.join(""),
+      streamReasoningEstimate,
+    });
     const resolved = resolveModelWindow({ model: init?.model, stored: init?.contextWindow });
-    const state: "never" | "no-usage" | "stopped" | "failed" | "ok" =
-      used != null ? "ok" : !hasAssistant ? "never" : lastAssistantStatus === "stopped" ? "stopped" : lastAssistantStatus === "failed" ? "failed" : "no-usage";
     return {
-      used,
-      output,
-      total,
-      state,
+      ...occupancy,
       window: resolved.window,
       windowSource: resolved.source,
     };
-  }, [bubbles, init, friendId, liveUsage]);
+  }, [bubbles, init, friendId, liveUsage, busy, input, quote, streamBubbles, streamReasoningEstimate]);
 
   // 长文单气泡（1.0.18，实机拆泡后收紧）：后端新回复长文不再分条落库；
   // 存量已分条的长文组前端合并为一个气泡展示（正文按原分片拼接还原，
@@ -2042,13 +2323,9 @@ export function ChatPage({
     return out;
   }, [bubbles]);
 
-  // 流式首片碎片缓冲：「The」/「J」等英文碎片或半截 think 标签先不闪成
-  // 小气泡，等下一片判定（后端泄漏缓冲同口径）；最终分条到达后不缓冲。
-  const streamJoinedText = streamBubbles.join("");
-  const streamBuffered =
-    busy && !streamFinal && streamJoinedText.trim().length > 0 &&
-    (/^[A-Za-z]{1,3}$/.test(streamJoinedText.trim()) || /^<\/?[A-Za-z]*$/.test(streamJoinedText.trim()));
-  const streamVisibleChunks = cleanBubbleChunks(streamBubbles);
+  // 显示端只渲染已吐出的部分（streamShown 字素内），目标全文/碎片缓冲见上方派生。
+  const streamShownChunks = sliceChunksByCount(streamBubbles, streamShown);
+  const streamVisibleChunks = cleanBubbleChunks(streamShownChunks);
   const showStreamRow =
     !streamBuffered &&
     ((streamReasoning && showThinkingOn) || streamVisibleChunks.length > 0);
@@ -2322,15 +2599,16 @@ export function ChatPage({
               ) : null}
               {streamVisibleChunks.length > 0
                 ? (() => {
-                    // 长文流式单气泡（不按分条节奏逐条冒）；短回复保持分条呈现；
-                    // 空段/孤儿标点已由 cleanBubbleChunks 过滤合并
+                    // 长文流式单气泡；短回复分条随吐字逐条出现、已吐分条不隐藏
+                    // （replace 分条后不回退重播）；空段/孤儿标点已过滤合并。
+                    // key 只用序号：旧 key 含正文前 24 字，吐字期每片都重挂气泡闪宽。
                     const chunks = isLongFormReply(streamJoinedText)
-                      ? cleanBubbleChunks([streamJoinedText])
-                      : streamVisibleChunks.slice(0, Math.min(revealCount + 1, streamVisibleChunks.length));
+                      ? cleanBubbleChunks([streamShownChunks.join("")])
+                      : streamVisibleChunks;
                     return chunks.map((chunk, ci) => (
                       <div
-                        className="msg-bubble msg-bubble--friend"
-                        key={`stream-${ci}-${chunk.slice(0, 24)}`}
+                        className="msg-bubble msg-bubble--friend msg-bubble--streaming"
+                        key={`stream-${ci}`}
                         style={streamReasoning && showThinkingOn && streamThinkOpen ? { alignSelf: "stretch" } : undefined}
                       >
                         {renderRich(chunk)}
@@ -2417,8 +2695,9 @@ export function ChatPage({
       ) : null}
 
       {/* 未绑模型：定版无常驻条，输入可打字，点发送才弹绑定引导（guardBound） */}
-      {/* 上下文条（常驻输入框上方，每角色独立）：上轮输入 = 最近一轮真实 usageInput，
-          与本条消耗对账（输入+输出=消耗）；点开历史详情；70% 黄 90% 红 */}
+      {/* 上下文紧凑状态行（常驻输入框上方，每角色独立）：左=当前占用
+          （usageTotal 含输入+输出，生成/打字估算实时叠加并标注），
+          右=总极限，百分比随左数；点开分项卡片；70% 黄 90% 红 */}
       <button
         type="button"
         className="chat-ctxbar pressable"
@@ -2456,7 +2735,7 @@ export function ChatPage({
             }}
           />
         </span>
-        {/* 定版：左=当前聊天占用（流式 usage 实时更新），右=总极限（窗口取整） */}
+        {/* 左=当前占用+百分比（估算成分明示），右=总极限（窗口取整） */}
         <span className="chat-ctxbar__cap">
           <span className="chat-ctxbar__text" data-testid="chat-ctxbar-current">
             上下文占用{" "}
@@ -2468,7 +2747,7 @@ export function ChatPage({
                   : contextEstimate.state === "failed"
                     ? "生成失败，未返回用量"
                     : "服务商未返回用量"
-              : <><span className="num-roll chat-ctxbar__used">{formatTokens(contextEstimate.used)}</span>{contextEstimate.window ? <> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : " Token"}</>}
+              : <><span className="num-roll chat-ctxbar__used">{formatTokens(contextEstimate.used)}</span>{contextEstimate.window ? <> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : " Token"}{contextEstimate.hasEstimate ? <span data-testid="chat-ctxbar-estimate"> · {contextEstimate.pureEstimate ? "估算" : "含估算"}</span> : null}</>}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
               ? " · 建议压缩"
               : ""}
@@ -2990,14 +3269,14 @@ export function ChatPage({
         }} />
       {usageOpen ? (
         <Sheet onClose={() => setUsageOpen(false)} title={<>上下文占用明细</>}>
-            {/* 1.0.18：总数行（上下文条）点开历史详情——只列人设/记忆/历史分层，
-                无本轮输入/输出行（本条用量在气泡下 meta 点开看）。每角色独立，
-                分层只查当前朋友。总数以服务商真实 usage 为准，分层为后端粗估。 */}
+            {/* 分项卡片：人设/世界书/记忆/历史为后端构成估算（已含在输入内，
+                不与输入/输出重复相加）；输入/输出认 API usage，生成中流式增量
+                与打字草稿为估算成分并明示。每角色独立，只查当前朋友。 */}
             <ul className="usage-list" data-testid="usage-detail">
               <li data-testid="usage-total-row">
-                当前占用（真实用量，流式 usage 实时更新）：
+                当前占用（含用户输入+AI 输出）：
                 {contextEstimate.used != null
-                  ? <><span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token</>
+                  ? <><span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token{contextEstimate.hasEstimate ? `（${contextEstimate.pureEstimate ? "估算" : "含估算"}）` : ""}</>
                   : contextEstimate.state === "never"
                     ? "发送后显示"
                     : contextEstimate.state === "stopped"
@@ -3006,24 +3285,62 @@ export function ChatPage({
                         ? "生成失败，未返回用量"
                         : "服务商未返回用量"}
                 {contextEstimate.window
-                  ? <> · 总极限 <span className="num-roll">{formatContextWindow(contextEstimate.window)}</span>（{windowSourceLabel(contextEstimate.windowSource)}）{contextEstimate.used != null ? <> · 占 <span className="num-roll">{Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : null}</>
+                  ? <> · 总极限 <span className="num-roll">{formatContextWindow(contextEstimate.window)}</span>（{windowSourceLabel(contextEstimate.windowSource)}）{contextEstimate.used != null ? <> · 占 <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : null}</>
                   : " · 窗口未知（服务商未标注、内置标注表未收录）"}
               </li>
             </ul>
-            {ctxLoadError ? <p className="form-error" role="alert">分层用量读取失败，关掉重开再试；上方总数仍为真实值。</p> : null}
-            <ul className="usage-list" data-testid="usage-layers">
-              <li>人设与世界设定（估算，含已启用提示词包）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-              {ctxUsage && ctxUsage.promptPackTokens > 0 ? (
-                <li data-testid="usage-prompt-pack-row" style={{ paddingLeft: 16, opacity: 0.75 }}>其中提示词包（估算，已含在人设内）：{formatTokens(ctxUsage.promptPackTokens)} Token</li>
-              ) : null}
-              <li>记忆注入（估算，上限 {formatTokens(memoryBudget)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-              <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-              <li>三项合计（估算{ctxUsage?.fromLastRound ? "，按最近一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}</li>
-            </ul>
+            {ctxLoadError ? <p className="form-error" role="alert">分项用量读取失败，关掉重开再试；上方占用仍按 API usage 与估算成分显示。</p> : null}
+            <div className="usage-breakdown" data-testid="usage-layers">
+              <div className="usage-card" data-testid="usage-card-persona">
+                <span className="usage-card__label">人设</span>
+                <span className="usage-card__value">{ctxUsage ? `${formatTokens(ctxUsage.personaTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</span>
+                <span className="usage-card__sub">估算{ctxUsage && ctxUsage.promptPackTokens > 0 ? ` · 含提示词包 ${formatTokens(ctxUsage.promptPackTokens)}` : ""}</span>
+              </div>
+              <div className="usage-card" data-testid="usage-card-lorebook">
+                <span className="usage-card__label">世界书</span>
+                <span className="usage-card__value">{ctxUsage ? `${formatTokens(ctxUsage.lorebookTokens ?? 0)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</span>
+                <span className="usage-card__sub">估算 · 常驻+触发条目</span>
+              </div>
+              <div className="usage-card" data-testid="usage-card-memory">
+                <span className="usage-card__label">记忆</span>
+                <span className="usage-card__value">{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</span>
+                <span className="usage-card__sub">估算 · 三层上限 {formatTokens(memoryBudget)}</span>
+              </div>
+              <div className="usage-card" data-testid="usage-card-history">
+                <span className="usage-card__label">历史</span>
+                <span className="usage-card__value">{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</span>
+                <span className="usage-card__sub">估算 · 含摘要，与发送同窗口</span>
+              </div>
+              <div className="usage-card" data-testid="usage-card-input">
+                <span className="usage-card__label">输入</span>
+                <span className="usage-card__value">{contextEstimate.input != null
+                  ? `${formatTokens(contextEstimate.input + contextEstimate.pendingInputEstimate + contextEstimate.draftEstimate)} Token`
+                  : contextEstimate.pendingInputEstimate + contextEstimate.draftEstimate > 0
+                    ? `${formatTokens(contextEstimate.pendingInputEstimate + contextEstimate.draftEstimate)} Token`
+                    : "未返回"}</span>
+                <span className="usage-card__sub">{contextEstimate.input != null
+                  ? `API 输入 ${formatTokens(contextEstimate.input)}${contextEstimate.pendingInputEstimate > 0 ? ` + 本轮估算 ${formatTokens(contextEstimate.pendingInputEstimate)}` : ""}${contextEstimate.draftEstimate > 0 ? ` + 草稿估算 ${formatTokens(contextEstimate.draftEstimate)}` : ""}`
+                  : "估算，API 未返回"}</span>
+              </div>
+              <div className="usage-card" data-testid="usage-card-output">
+                <span className="usage-card__label">输出</span>
+                <span className="usage-card__value">{contextEstimate.output != null
+                  ? `${formatTokens(contextEstimate.output + contextEstimate.pendingOutputEstimate + contextEstimate.streamEstimate)} Token`
+                  : contextEstimate.pendingOutputEstimate + contextEstimate.streamEstimate > 0
+                    ? `${formatTokens(contextEstimate.pendingOutputEstimate + contextEstimate.streamEstimate)} Token`
+                    : "未返回"}</span>
+                <span className="usage-card__sub">{contextEstimate.output != null
+                  ? `API 输出（含思考）${formatTokens(contextEstimate.output)}${contextEstimate.pendingOutputEstimate > 0 ? ` + 后续估算 ${formatTokens(contextEstimate.pendingOutputEstimate)}` : ""}${contextEstimate.streamEstimate > 0 ? ` + 流式估算 ${formatTokens(contextEstimate.streamEstimate)}` : ""}`
+                  : contextEstimate.streamEstimate > 0
+                    ? `流式输出估算（含思考），usage 到达后认 API`
+                    : "估算，API 未返回"}</span>
+              </div>
+            </div>
             <p className="sheet__hint">
-              占用条左数是当前占用（本轮 usage 到达即实时更新），右数是总极限。分层是后端粗估，只作占比参考；
-              总数只来自接口真实用量，不做本地估算。超过 70% 变黄、90% 变红并提示压缩。
-              {formatTokens(memoryBudget)} 只管记忆注入，人设、提示词包、历史另行计入。
+              人设+世界书+记忆+历史构成估算合计 {ctxUsage ? `${formatTokens(ctxUsage.totalTokens)} Token` : "—"}
+              {ctxUsage?.fromLastRound ? "（按最近一轮真实组装）" : ""}，已含在输入内，不与输入/输出重复相加。
+              状态行左数认 API usageTotal（含输入+输出）；生成中流式增量与打字草稿先估算叠加并标注，
+              落库后以 API usage 为准。右数是总极限，超过 70% 变黄、90% 变红并提示压缩。
             </p>
             <div className="leave-actions">
               {!contextEstimate.window ? (

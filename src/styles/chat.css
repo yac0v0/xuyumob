@@ -666,7 +666,15 @@
   background: var(--accent);
   vertical-align: text-bottom;
   margin-left: 2px;
+  /* 负右距抵消自身占宽：行尾光标不被挤到下一行造成气泡高度抖动 */
+  margin-right: -4px;
   animation: cursor-blink 1s steps(2) infinite;
+}
+
+/* 流式气泡宽度稳定：早期逐字时不从极窄逐字撑宽抖动；上限仍走 wrap 的 72vw，
+   吐满换行后高度逐行增长（贴底跟随平滑上移）。落库气泡不带此下限。 */
+.chat-page .msg-bubble--streaming {
+  min-width: 3em;
 }
 
 @keyframes cursor-blink {
@@ -1782,3 +1790,35 @@
 }
 /* 头像引导（空会话一行小字，不占常驻位） */
 .chat-page .chat-empty__guide { margin-top: 10px; opacity: 0.8; }
+
+/* 上下文分项卡片（人设/世界书/记忆/历史/输入/输出）：两列紧凑网格 */
+.chat-page .usage-breakdown {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+.chat-page .usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-variant-numeric: tabular-nums;
+}
+.chat-page .usage-card__label { font-size: var(--fs-cap); color: var(--ink-3); }
+.chat-page .usage-card__value {
+  font-size: var(--fs-sub);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.chat-page .usage-card__sub {
+  font-size: var(--fs-cap);
+  color: var(--ink-3);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

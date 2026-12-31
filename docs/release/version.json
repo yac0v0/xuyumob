@@ -1,8 +1,8 @@
 {
-  "version": "1.0.36",
-  "versionCode": 1000046,
+  "version": "1.0.37",
+  "versionCode": 1000047,
   "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.36/xuyu-1.0.36-arm64.apk",
   "sha256": "81eddf391d0c3c28d4544a5fcf4ed859923e57d138c6cee5e094d700827e053e",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.36：实机修复（流式/气泡/占用实时/导入自动识别/日志导出目的地）。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.37：布局三屏/上下文真实占用/流式丝滑/DeepSeek导出导入。"
 }

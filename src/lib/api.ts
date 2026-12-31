@@ -1,6 +1,7 @@
 // Tauri 命令封装层：前端只经这里与 Rust 通信（不直连模型 API / 数据库 / Key 明文）。
 import { invoke } from "@tauri-apps/api/core";
 import type { ExportScanReport } from "./export-scan";
+import type { DeepSeekImportPayload, DeepSeekImportResult } from "./deepseek-import";
 import { logDebug, logError, logInfo, logWarn } from "./logger";
 
 /** 日志只记主机名：baseUrl 可能带路径/参数，完整串不进日志。 */
@@ -605,6 +606,32 @@ export const api = {
     invoke<ExportScanReport>("chara_export_scan", { friendId }),
   charaExport: (friendId: string, scanConfirmed = false) =>
     invoke<string>("chara_export", { friendId, scanConfirmed }),
+  /**
+   * DeepSeek 导出 zip 导入落库：前端已解析+预览确认，本命令单事务落
+   * 朋友+消息（合并/去重/记忆限量在 Rust）。日志只记计数。
+   */
+  deepseekImport: async (input: DeepSeekImportPayload): Promise<DeepSeekImportResult> => {
+    const rowCount = input.groups.reduce((n, g) => n + g.rows.length, 0);
+    try {
+      const result = await invoke<DeepSeekImportResult>("deepseek_import", { input });
+      logInfo("import", "deepseek_imported", {
+        groups: input.groups.length,
+        rows: rowCount,
+        createdFriends: result.createdFriends,
+        insertedRows: result.insertedRows,
+        dedupedRows: result.dedupedRows,
+        memoryFedRows: result.memoryFedRows,
+      });
+      return result;
+    } catch (e) {
+      logWarn("import", "deepseek_import_failed", {
+        groups: input.groups.length,
+        rows: rowCount,
+        error: logErr(e),
+      });
+      throw e;
+    }
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -1300,14 +1327,16 @@ export interface MemoryEntryView {
 }
 
 /** M9⑤：上下文分层用量（全部为本地粗估，只作占比参考、不计量）。
- * fromLastRound=true 时三项来自引擎上一轮真实组装估算（系统规则/时间/世界书/
- * 情绪/引用等全部段已映射进三层）；false 时为静态估算兜底（不含上述注入段，
+ * fromLastRound=true 时四项来自引擎上一轮真实组装估算（系统规则/时间/
+ * 情绪/引用等段映射进人设层，世界书单列）；false 时为静态估算兜底（不含部分注入段，
  * 系统性偏小）。两种口径 UI 都必须标注「估算」，真实占用只认 usage。
  * thinkingTokens 为历史思考、发送不进 prompt，单列仅供参考不计 total；
  * promptPackTokens 为提示词包自动注入块，是 personaTokens 的子集（已含在内，
  * 展示净人设时应扣本字段而非 chat_init 的同名字段，两次取数时点不同会串数）。 */
 export interface ContextUsageView {
   personaTokens: number;
+  /** 世界书段（常驻+触发；已从人设层拆出单列，不重复计入 total） */
+  lorebookTokens: number;
   memoryTokens: number;
   historyTokens: number;
   promptPackTokens: number;

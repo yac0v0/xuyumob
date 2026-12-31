@@ -412,5 +412,39 @@ describe("移动壳骨架（M0）", () => {
     expect(screen.queryByTestId("me-stats")).not.toBeInTheDocument();
     expect(meScroll.textContent).not.toContain("数据概览");
   });
+  it("布局屏1：未绑定横幅单行点名、可关闭；搜索占位缩短", async () => {
+    localStorage.removeItem("xuyu.messages.modelHintDismissed");
+    vi.mocked(api.friendList).mockResolvedValue([
+      { id: "f1", name: "小雨", avatar: null, remark: null, signature: null, tags: null, groupName: null, wakeStart: "07:00", wakeEnd: "23:00", modelBound: false },
+      { id: "f2", name: "阿梨", avatar: null, remark: null, signature: null, tags: null, groupName: null, wakeStart: "07:00", wakeEnd: "23:00", modelBound: false },
+    ] as never);
+    boot();
+    const hint = await screen.findByTestId("messages-model-hint");
+    expect(hint.textContent).toContain("小雨、阿梨还没绑定模型");
+    expect(screen.getByTestId("messages-search-input")).toHaveAttribute("placeholder", "搜索");
+    fireEvent.click(screen.getByTestId("messages-model-hint-close"));
+    await waitFor(() => expect(screen.queryByTestId("messages-model-hint")).not.toBeInTheDocument());
+  });
+
+  it("布局屏1：横幅去绑定直达第一位未绑定朋友的绑定抽屉", async () => {
+    localStorage.removeItem("xuyu.messages.modelHintDismissed");
+    vi.mocked(api.friendList).mockResolvedValue([
+      { id: "f1", name: "小雨", avatar: null, remark: null, signature: null, tags: null, groupName: null, wakeStart: "07:00", wakeEnd: "23:00", modelBound: false },
+    ] as never);
+    vi.mocked(api.friendGet).mockResolvedValue({
+      full: {
+        id: "f1", name: "小雨", remark: null, avatarPath: null, coverPath: null, signature: null,
+        gender: null, age: null, birthday: null, region: null, tags: [], groupName: null,
+        persona: { mode: "structured", fields: { personality: "", background: "", speaking: "", relation: "", bottomLine: "" }, greeting: null, examples: "", systemPromptOverride: null, sampling: null },
+        schedule: { start: "07:00", end: "23:00" }, modelBinding: null, createdAt: 0, updatedAt: 0,
+      },
+      lorebook: [], modelBinding: null,
+    } as never);
+    boot();
+    fireEvent.click(await screen.findByTestId("messages-model-hint-bind"));
+    await waitFor(() => expect(window.location.pathname).toBe("/friend/f1"));
+    expect(await screen.findByTestId("p06-binding-sheet")).toBeInTheDocument();
+  });
+
 });
 

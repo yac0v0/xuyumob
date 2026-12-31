@@ -2,6 +2,7 @@ mod app_bridge;
 mod backup_bridge;
 mod chat_bridge;
 mod commands;
+mod deepseek_bridge;
 mod desktop_bridge;
 mod friend_bridge;
 mod keystore_bridge;
@@ -93,6 +94,7 @@ pub fn run() {
             friend_bridge::chara_parse,
             friend_bridge::chara_export,
             friend_bridge::chara_export_scan,
+            deepseek_bridge::deepseek_import,
             chat_bridge::chat_init,
             chat_bridge::chat_messages,
             chat_bridge::chat_delete_message,

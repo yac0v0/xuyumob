@@ -231,9 +231,27 @@ function MessagesTab() {
     if (pendingTimer.current) clearTimeout(pendingTimer.current);
   }, []);
   const [toast, setToast] = useToast();
-  // 未绑模型提示（定版文案）：按朋友 modelBound 实时计数，全部绑好自动消失。
-  const unboundCount = friends.filter((f) => !f.modelBound).length;
-  const modelHint = loaded && unboundCount > 0;
+  // 未绑模型横幅（布局屏1）：单行细条点名未绑定朋友，点「去绑定」直达
+  // 第一位未绑定朋友详情并自动打开绑定抽屉（navHint.openBindingFor）；
+  // 可关闭——关闭按未绑定集合记 localStorage，集合变化（新增未绑定）再出现，
+  // 全部绑好自动消失。
+  const unboundFriends = friends.filter((f) => !f.modelBound);
+  const unboundKey = unboundFriends.map((f) => f.id).sort().join(",");
+  const [hintDismissedKey, setHintDismissedKey] = useState<string | null>(() => {
+    try { return localStorage.getItem("xuyu.messages.modelHintDismissed"); } catch { return null; }
+  });
+  const modelHint = loaded && unboundFriends.length > 0 && hintDismissedKey !== unboundKey;
+  const unboundNames = unboundFriends.slice(0, 2).map((f) => displayName(f)).join("、");
+  const dismissModelHint = () => {
+    setHintDismissedKey(unboundKey);
+    try { localStorage.setItem("xuyu.messages.modelHintDismissed", unboundKey); } catch { /* 本地记忆失败仅本次关闭 */ }
+  };
+  const goBindFirstUnbound = () => {
+    const first = unboundFriends[0];
+    if (!first) return;
+    navHint.openBindingFor = first.id;
+    navigate(`/friend/${first.id}`);
+  };
   // 100 会话分页增量加载（M3 审计⑨）
   const CONV_PAGE = 100;
   const [convLimit, setConvLimit] = useState(CONV_PAGE);
@@ -363,7 +381,7 @@ function MessagesTab() {
 
   return (
     <>
-            <div className="page-scroll" data-testid="scroll-messages" data-scroll-key="messages">
+            <div className="page-scroll messages-scroll" data-testid="scroll-messages" data-scroll-key="messages">
         <PageHeader
           title="消息"
           testId="header-messages"
@@ -387,7 +405,7 @@ function MessagesTab() {
             <input
               className="search-box__input"
               type="text"
-              placeholder="搜索消息、朋友与动态"
+              placeholder="搜索"
               aria-label="搜索消息、朋友与动态"
               data-testid="messages-search-input"
               enterKeyHint="search"
@@ -410,10 +428,21 @@ function MessagesTab() {
             ) : null}
           </div>
           {modelHint ? (
-            <div className="model-hint" data-testid="messages-model-hint">
-              <span>有 {unboundCount} 位朋友尚未绑定模型，绑定后才能聊天。</span>
-              <button type="button" className="model-hint__action pressable" onClick={() => navigate("/model-service")}>
+            <div className="model-hint model-hint--strip" data-testid="messages-model-hint">
+              <span className="model-hint__text">
+                {unboundNames}{unboundFriends.length > 2 ? ` 等 ${unboundFriends.length} 位` : ""}还没绑定模型
+              </span>
+              <button type="button" className="model-hint__action pressable" data-testid="messages-model-hint-bind" onClick={goBindFirstUnbound}>
                 去绑定
+              </button>
+              <button
+                type="button"
+                className="model-hint__close pressable"
+                aria-label="关闭未绑定提醒"
+                data-testid="messages-model-hint-close"
+                onClick={dismissModelHint}
+              >
+                <Icon name="x" size={14} />
               </button>
             </div>
           ) : null}
@@ -585,29 +614,34 @@ function MessagesTab() {
                           aria-label={resting ? "休息中" : "在线"}
                         />
                       </span>
+                      {/* 朋友行重排（布局屏1）：上行 名字+标签…时间，
+                          下行 预览…未读徽标；时间/徽标右对齐同一竖线，
+                          预览吃满剩余宽单行省略，不再被右侧 meta 列挤窄。 */}
                       <span className="conversation-row__text">
-                        <span className="conversation-row__name">
-                          <span className="conversation-row__name-text">{displayName(c)}</span>
-                          {c.pinned ? <span className="row-tag row-tag--gray">置顶</span> : null}
-                          {c.muted ? <span className="row-tag row-tag--gray">免打扰</span> : null}
-                          {c.modelBound ? null : <span className="row-tag">未绑定模型</span>}
-                        </span>
-                        <span className="conversation-row__preview">
-                          {c.draft ? <em className="draft-flag">[草稿]</em> : null}
-                          <span className={c.lastStatus === "failed" ? "preview-failed" : ""}>{previewOf(c)}</span>
-                        </span>
-                      </span>
-                      <span className="conversation-row__meta">
-                        <span className="conversation-row__time">{fmtWhen(c.lastMessageAt)}</span>
-                        {c.muted && c.unread > 0 ? (
-                          <span className="unread-badge unread-badge--muted" data-testid={`unread-dot-${c.friendId}`} role="img" aria-label={`${c.unread} 条未读（免打扰）`}>
-                            {c.unread > 99 ? "99+" : c.unread}
+                        <span className="conversation-row__top">
+                          <span className="conversation-row__name">
+                            <span className="conversation-row__name-text">{displayName(c)}</span>
+                            {c.pinned ? <span className="row-tag row-tag--gray">置顶</span> : null}
+                            {c.muted ? <span className="row-tag row-tag--gray">免打扰</span> : null}
+                            {c.modelBound ? null : <span className="row-tag">未绑定</span>}
                           </span>
-                        ) : c.unread > 0 ? (
-                          <span className="unread-badge" data-testid={`unread-${c.friendId}`} role="img" aria-label={`${c.unread} 条未读`}>
-                            {c.unread > 99 ? "99+" : c.unread}
+                          <span className="conversation-row__time">{fmtWhen(c.lastMessageAt)}</span>
+                        </span>
+                        <span className="conversation-row__bottom">
+                          <span className="conversation-row__preview">
+                            {c.draft ? <em className="draft-flag">[草稿]</em> : null}
+                            <span className={c.lastStatus === "failed" ? "preview-failed" : ""}>{previewOf(c)}</span>
                           </span>
-                        ) : null}
+                          {c.muted && c.unread > 0 ? (
+                            <span className="unread-badge unread-badge--muted" data-testid={`unread-dot-${c.friendId}`} role="img" aria-label={`${c.unread} 条未读（免打扰）`}>
+                              {c.unread > 99 ? "99+" : c.unread}
+                            </span>
+                          ) : c.unread > 0 ? (
+                            <span className="unread-badge" data-testid={`unread-${c.friendId}`} role="img" aria-label={`${c.unread} 条未读`}>
+                              {c.unread > 99 ? "99+" : c.unread}
+                            </span>
+                          ) : null}
+                        </span>
                       </span>
                       </button>
                       <button

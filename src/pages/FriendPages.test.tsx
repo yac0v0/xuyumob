@@ -48,6 +48,8 @@ beforeEach(() => {
   mocks.friendSaveLorebook.mockResolvedValue([]);
   mocks.friendNameExists.mockResolvedValue(null);
   mocks.friendList.mockResolvedValue([{ id: "f9", name: "阿棠", remark: null, groupName: "常聊" }]);
+  mocks.providerList.mockResolvedValue([]);
+  mocks.friendBindModel.mockResolvedValue(undefined);
   mocks.charaParse.mockResolvedValue({
     name: "林小满",
     description: "插画师",
@@ -193,6 +195,46 @@ describe("P08 新建/导入页（G1A/G3A/G4A）", () => {
     // 导入内容不带 API 信息（白名单映射）
     const saved = mocks.friendSaveFull.mock.calls[0][0];
     expect(JSON.stringify(saved)).not.toMatch(/apiKey|baseUrl/);
+  });
+});
+
+describe("P08 创建内含绑定选择（布局屏2）", () => {
+  it("模板创建时选服务商+模型，保存落库后自动绑定（思考默认关）", async () => {
+    mocks.providerList.mockResolvedValue([
+      { id: "p1", name: "服务商甲", presetId: null, baseUrl: "https://example.invalid", keyStatus: "set", model: "m1", contextWindow: 128000, enabled: true, sortOrder: 0, allowPrivateHttp: false, lastTest: null, createdAt: 0, updatedAt: 0 },
+    ]);
+    boot("/friend-new");
+    render(<NewFriendPage parentTab="contacts" />);
+    await userEvent.click(await screen.findByTestId("p08-bind-provider"));
+    await userEvent.click(await screen.findByTestId("p08-bind-provider-option-p1"));
+    expect((screen.getByTestId("p08-bind-model") as HTMLInputElement).value).toBe("m1");
+    await userEvent.click(screen.getByTestId("p08-template-use"));
+    await waitFor(() => expect(window.location.pathname).toBe("/friend-edit/new"));
+
+    cleanup();
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.click(screen.getByTestId("p07-save"));
+    await waitFor(() => expect(mocks.friendBindModel).toHaveBeenCalledTimes(1));
+    const [friendId, bindingJson] = mocks.friendBindModel.mock.calls[0];
+    expect(friendId).toBe("f-new");
+    expect(JSON.parse(bindingJson)).toMatchObject({ providerId: "p1", model: "m1", thinkingEffort: "none" });
+  });
+
+  it("不选绑定时保存不调绑定（无全局默认模型）", async () => {
+    boot("/friend-new");
+    render(<NewFriendPage parentTab="contacts" />);
+    expect(await screen.findByTestId("p08-binding-empty")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("p08-template-use"));
+    await waitFor(() => expect(window.location.pathname).toBe("/friend-edit/new"));
+    cleanup();
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.click(screen.getByTestId("p07-save"));
+    await waitFor(() => expect(mocks.friendSaveFull).toHaveBeenCalled());
+    expect(mocks.friendBindModel).not.toHaveBeenCalled();
   });
 });
 

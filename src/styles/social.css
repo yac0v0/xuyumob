@@ -4688,6 +4688,184 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 .chat-topbar__h1, .detail-cover__name { margin: 0; font: inherit; }
 button.msg-bubble--image { border: none; padding: 0; cursor: zoom-in; font: inherit; }
 .image-viewer__img { width: 100%; height: auto; border-radius: var(--r-md, 12px); display: block; }
+/* DeepSeek 导入视频气泡：封面 + 播放钮，点开 Sheet 内 <video controls> 播放 */
+.chat-page .msg-bubble--video {
+  position: relative; padding: 4px; overflow: hidden; border: none; font: inherit; cursor: pointer;
+}
+.chat-page .msg-bubble--video img,
+.chat-page .msg-video__placeholder {
+  display: block; width: 220px; max-width: 62vw; aspect-ratio: 16 / 10;
+  border-radius: 12px; object-fit: cover; background: var(--surface);
+}
+.chat-page .msg-video__play {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  color: #fff; font-size: 28px; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+.video-viewer__video { width: 100%; height: auto; border-radius: var(--r-md, 12px); display: block; background: #000; }
 /* 30 搜索高亮/空态统一 */
 .search-mark { background: var(--accent-soft, rgba(71,107,156,.18)); color: inherit; border-radius: 2px; padding: 0 1px; }
 .search-empty-state, [data-testid="search-empty"] { text-align: center; }
+
+/* ===== 布局屏1+2（消息页 / 新建朋友）=====
+   屏1：消息页左右边距统一 16（标题/搜索/横幅/会话行/搜索结果/空态同线，
+   玻璃悬浮时整体随 float-x 平移仍同线）；搜索栏高 36、占位缩短为「搜索」；
+   未绑定横幅单行细条（36 高、点名、去绑定直达、可关闭）；
+   朋友行重排为上行名字+标签…时间 / 下行预览…未读。
+   屏2：新建朋友创建按钮高 48 满宽，按钮下说明距按钮 12、字号 13；
+   创建内含绑定选择（服务商+模型，默认不选）。 */
+.messages-scroll { --messages-pad: 16px; }
+.app-shell .tab-panel .messages-scroll > .page-header {
+  padding-left: 0;
+  padding-right: 0;
+}
+.app-shell .tab-panel .messages-scroll .page-header__row {
+  padding-left: var(--messages-pad);
+  padding-right: var(--messages-pad);
+}
+.app-shell .tab-panel .messages-scroll .page-header__extra .search-box,
+.app-shell .tab-panel .messages-scroll .page-header__extra .model-hint {
+  margin-left: var(--messages-pad);
+  margin-right: var(--messages-pad);
+}
+.app-shell .tab-panel .messages-scroll .search-box {
+  height: 36px;
+  min-height: 36px;
+}
+.app-shell .tab-panel .messages-scroll .search-box__input {
+  height: 36px;
+  min-height: 36px !important;
+}
+.app-shell .tab-panel .messages-scroll .search-box__cancel {
+  min-height: 36px !important;
+  height: 36px;
+}
+/* 未绑定横幅：单行细条，不换行不撑高 */
+.app-shell .tab-panel .messages-scroll .model-hint--strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 4px 0 12px;
+  margin-bottom: var(--sp-2);
+  border-radius: var(--r-pill);
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.app-shell .tab-panel .messages-scroll .model-hint__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-shell .tab-panel .messages-scroll .model-hint--strip .model-hint__action {
+  flex: none;
+  min-height: 36px;
+  margin-left: 0;
+  padding: 0 6px;
+  font-size: 13px;
+}
+.app-shell .tab-panel .messages-scroll .model-hint__close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 36px;
+  min-width: 32px;
+  min-height: 36px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+}
+/* 朋友（会话）行：左右 16（玻璃悬浮时与顶栏内容同线平移） */
+.app-shell .tab-panel .messages-scroll .conversation-row,
+.app-shell .tab-panel .messages-scroll .search-hit {
+  padding-left: calc(var(--messages-pad) + var(--glass-float-x));
+  padding-right: calc(var(--messages-pad) + var(--glass-float-x));
+}
+.app-shell .tab-panel .messages-scroll .conv-swipe + .conv-swipe::before {
+  left: calc(var(--messages-pad) + var(--glass-float-x) + 48px + var(--sp-3));
+  right: calc(var(--messages-pad) + var(--glass-float-x));
+}
+.app-shell .tab-panel .messages-scroll .search-group-title {
+  padding-left: calc(var(--messages-pad) + var(--glass-float-x));
+  padding-right: calc(var(--messages-pad) + var(--glass-float-x));
+}
+.app-shell .tab-panel .messages-scroll .conv-loadmore {
+  width: calc(100% - 2 * (var(--messages-pad) + var(--glass-float-x)));
+  margin-left: calc(var(--messages-pad) + var(--glass-float-x));
+  margin-right: calc(var(--messages-pad) + var(--glass-float-x));
+}
+.app-shell .tab-panel .messages-scroll .state-card,
+.app-shell .tab-panel .messages-scroll .placeholder-note {
+  padding-left: var(--messages-pad);
+  padding-right: var(--messages-pad);
+}
+.app-shell .tab-panel .messages-scroll .tab-skeleton {
+  padding-left: calc(var(--messages-pad) + var(--glass-float-x));
+  padding-right: calc(var(--messages-pad) + var(--glass-float-x));
+}
+/* 行内重排：上行名字+标签…时间，下行预览…未读，右端同竖线 */
+.app-shell .tab-panel .messages-scroll .conversation-row__text {
+  gap: 3px;
+}
+.app-shell .tab-panel .messages-scroll .conversation-row__top,
+.app-shell .tab-panel .messages-scroll .conversation-row__bottom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.app-shell .tab-panel .messages-scroll .conversation-row__name {
+  flex: 1;
+  min-width: 0;
+}
+.app-shell .tab-panel .messages-scroll .conversation-row__time {
+  flex: none;
+  margin-left: auto;
+}
+.app-shell .tab-panel .messages-scroll .conversation-row__preview {
+  flex: 1;
+  min-width: 0;
+}
+.app-shell .tab-panel .messages-scroll .conversation-row__bottom .unread-badge {
+  flex: none;
+  margin-left: auto;
+}
+.app-shell .tab-panel .messages-scroll .row-more {
+  right: calc(var(--messages-pad) + var(--glass-float-x) - 8px);
+}
+
+/* 屏2 新建朋友：创建按钮 48 满宽；按钮下说明距 12、13px */
+[data-testid="secondary-P08"] .p08-create-button {
+  width: 100%;
+  height: 48px;
+  min-height: 48px;
+}
+[data-testid="secondary-P08"] .p08-create-hint {
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+[data-testid="secondary-P08"] .p08-binding {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 var(--sp-3);
+}
+[data-testid="secondary-P08"] .p08-binding .text-input,
+[data-testid="secondary-P08"] .p08-binding .field__input {
+  width: 100%;
+  height: 48px;
+  min-height: 48px;
+}
+[data-testid="secondary-P08"] .p08-binding__empty {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}

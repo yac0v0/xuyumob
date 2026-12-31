@@ -2,7 +2,7 @@
 
 # 絮语 Xuyu · 移动端
 
-![version](https://img.shields.io/badge/version-1.0.36-blue) ![platform](https://img.shields.io/badge/Android-10%2B-green) ![license](https://img.shields.io/badge/license-see%20LICENSE-lightgrey)
+![version](https://img.shields.io/badge/version-1.0.37-blue) ![platform](https://img.shields.io/badge/Android-10%2B-green) ![license](https://img.shields.io/badge/license-see%20LICENSE-lightgrey)
 
 **絮语**是本地优先的 AI 陪伴通讯应用：消息 / 通讯录 / 动态 / 我的社交壳里，对方是你自己设定人设的 AI 朋友。支持角色卡、世界书、记忆系统、提示词包与插件，BYOK 自带 API Key，数据本地化，无账号无云。
 
@@ -10,7 +10,7 @@
 
 下载：[GitHub Releases](https://github.com/yac0v0/xuyumob/releases) · 桌面端与官网：[xuyu.lxi.be](https://xuyu.lxi.be)
 
-> 当前代码版本 **1.0.36**（versionCode `1000046`，以 `version.json` 为准；GitHub Release 最新已发布版以 Releases 页为准）。每版发布必须改版本号并 git 提交留痕，防回退找不到版本。
+> 当前代码版本 **1.0.37**（versionCode `1000047`，以 `version.json` 为准；GitHub Release 最新已发布版以 Releases 页为准）。每版发布必须改版本号并 git 提交留痕，防回退找不到版本。
 
 ## 目录结构
 

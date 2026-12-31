@@ -31,7 +31,7 @@ import {
   type LeaveIntent,
   type TabKey,
 } from "../lib/router";
-import { takePendingDraft } from "../lib/pendingDraft";
+import { takePendingBinding, takePendingDraft, type PendingBinding } from "../lib/pendingDraft";
 import { formatTokens } from "../lib/num";
 import {
   normalizeRestReply,
@@ -127,6 +127,9 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const [groupOptions, setGroupOptions] = useState<string[]>([]);
   // 批次C 高级区：绑定行（详情同源）/ 删除朋友确认
   const [boundModel, setBoundModel] = useState<string | null>(null);
+  // P08 创建时选定的绑定（布局屏2）：新建保存落库后立即绑定；失败不回滚
+  // 朋友（已落库），详情页未绑定态+消息页横幅会再点名引导，不报假成功。
+  const [pendingBinding, setPendingBinding] = useState<PendingBinding | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [editToast, setEditToast] = useState<string | null>(null);
@@ -165,6 +168,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     (async () => {
       if (isNew) {
         const pending = takePendingDraft();
+        setPendingBinding(takePendingBinding());
         const d = pending ?? emptyFriendDraft();
         if (!alive) return;
         // 新建作息初值来自草稿 schedule（导入/模板可带），保存走后端
@@ -359,6 +363,24 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       },
     }));
 
+  /** 创建内含绑定：朋友落库后按 P08 选择绑定（思考档位默认关，不烧钱）。 */
+  const applyPendingBinding = async (savedId: string) => {
+    if (!isNew || !pendingBinding) return;
+    try {
+      await api.friendBindModel(savedId, JSON.stringify({
+        providerId: pendingBinding.providerId,
+        model: pendingBinding.model,
+        contextWindow: pendingBinding.contextWindow,
+        thinkingEffort: "none",
+      }));
+      setBoundModel(pendingBinding.model);
+    } catch {
+      setSaveError("朋友已创建，但所选模型绑定没成功，可在朋友详情里重新绑定。");
+    } finally {
+      setPendingBinding(null);
+    }
+  };
+
   /** 保存；返回朋友 id。重名走覆盖/副本/取消弹窗（创建流程 G4A）。 */
   const save = async (): Promise<string | null> => {
     if (!loaded) return null; // 审计⑪：加载完成前不可编辑保存
@@ -407,6 +429,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       // 世界书关键词未失焦的输入同样以文本为准（M5 修复轮 P1-32）
       const loreMerged = loreMergedEarly;
       const saved = await api.friendSaveFull(target, loreMerged);
+      await applyPendingBinding(saved.full.id);
       // 作息已随 target.schedule 写后端；localStorage 仅同步镜像供列表状态点
       setScheduleOn(saved.full.id, scheduleOn);
       setRestReplyMode(saved.full.id, restMode);
@@ -453,6 +476,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           : { ...draft, id: null, name: `${dup.name}(副本)`, schedule: { ...draft.schedule, enabled: scheduleOn, restReply: restMode } };
       // 审计⑪：原子落库。
       const saved = await api.friendSaveFull(target, lore);
+      await applyPendingBinding(saved.full.id);
       setScheduleOn(saved.full.id, scheduleOn);
       setRestReplyMode(saved.full.id, restMode);
       setDup(null);
