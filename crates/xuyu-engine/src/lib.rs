@@ -11,6 +11,8 @@ pub mod engine;
 pub mod error;
 pub mod export_scan;
 pub mod keystore;
+pub mod music_resolve;
+pub mod music_search;
 pub mod paths;
 pub mod plugin;
 pub mod providers;

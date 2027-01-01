@@ -3,6 +3,7 @@
 // AI 读取规则：用户问了才读——musicSnapshotForAsk 本地判定，命中才生成
 // 本轮快照（约 70 Token），普通聊天返回 null，零读取零注入不进记忆。
 import { useSyncExternalStore } from "react";
+import { resolveMusicUrl } from "./music-source";
 
 export interface MusicTrack {
   id: string;
@@ -10,7 +11,9 @@ export interface MusicTrack {
   artist: string;
   album: string;
   /** url=可持久化直链；local=本次会话 object URL（重启失效，如实标注） */
-  kind: "url" | "local";
+  kind: "url" | "local" | "search";
+  platform?: string; // search 曲目的平台标识 wy/tx/kg/kw/mg
+  extra?: unknown; // search 曲目的 lxMusicInfo 等不透明袋子
   src: string;
   duration: number; // 秒，未知 0
   lyrics?: string; // LRC 文本（可选，用户粘贴）
@@ -23,6 +26,8 @@ export interface MusicState {
   position: number; // 秒
   duration: number;
   floating: "bar" | "ball" | "hidden";
+  resolving: boolean; // 正在用音源取链
+  error: string; // 取链/播放失败明示
   floatY: number | null; // 悬浮条距底部 px，null=默认
 }
 
@@ -34,7 +39,7 @@ function loadPersisted(): Pick<MusicState, "tracks" | "index" | "floating" | "fl
     if (!raw) return { tracks: [], index: -1, floating: "bar", floatY: null };
     const v = JSON.parse(raw) as Partial<MusicState>;
     const tracks = (Array.isArray(v.tracks) ? v.tracks : []).filter(
-      (t): t is MusicTrack => !!t && t.kind === "url" && typeof t.src === "string",
+      (t): t is MusicTrack => !!t && (t.kind === "url" || t.kind === "search") && typeof t.src === "string",
     );
     return {
       tracks,
@@ -47,7 +52,7 @@ function loadPersisted(): Pick<MusicState, "tracks" | "index" | "floating" | "fl
   }
 }
 
-let state: MusicState = { ...loadPersisted(), playing: false, position: 0, duration: 0 };
+let state: MusicState = { ...loadPersisted(), playing: false, position: 0, duration: 0, resolving: false, error: "" };
 const listeners = new Set<() => void>();
 let audio: HTMLAudioElement | null = null;
 
@@ -60,7 +65,7 @@ function set(patch: Partial<MusicState>) {
     localStorage.setItem(
       STORE_KEY,
       JSON.stringify({
-        tracks: state.tracks.filter((t) => t.kind === "url"),
+        tracks: state.tracks.filter((t) => t.kind !== "local").map((t) => (t.kind === "search" ? { ...t, src: "" } : t)),
         index: state.index,
         floating: state.floating,
         floatY: state.floatY,
@@ -119,12 +124,30 @@ function ensureAudio(): HTMLAudioElement {
 export function musicPlayAt(index: number) {
   const t = state.tracks[index];
   if (!t) return;
+  if (!t.src) {
+    // 搜索曲目：用已启用音源取链，拿到地址再播；失败明示不假装。
+    if (state.resolving) return;
+    set({ index, resolving: true, error: "", position: 0, duration: t.duration || 0,
+      floating: state.floating === "hidden" ? "bar" : state.floating });
+    void resolveMusicUrl({
+      id: String((t.extra as { lxMusicInfo?: { songmid?: unknown } } | undefined)?.lxMusicInfo?.songmid ?? t.id),
+      platform: t.platform ?? "", title: t.title, artist: t.artist,
+      album: t.album, duration: t.duration, extra: t.extra,
+    }).then((url) => {
+      set({ resolving: false, tracks: state.tracks.map((x) => (x.id === t.id ? { ...x, src: url } : x)) });
+      const i = state.tracks.findIndex((x) => x.id === t.id);
+      if (i >= 0 && state.index === i) musicPlayAt(i);
+    }).catch((e: unknown) => {
+      set({ resolving: false, playing: false, error: e instanceof Error ? e.message : String(e) });
+    });
+    return;
+  }
   const a = ensureAudio();
   if (state.index !== index || a.src !== t.src) {
     a.src = t.src;
     set({ index, position: 0, duration: t.duration || 0, floating: state.floating === "hidden" ? "bar" : state.floating });
   }
-  void a.play().catch(() => set({ playing: false }));
+  void a.play().catch(() => set({ playing: false, error: "播放失败：地址可能已过期，再点一次重新取链" }));
 }
 export function musicToggle() {
   const t = currentTrack();

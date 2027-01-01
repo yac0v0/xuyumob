@@ -563,3 +563,24 @@ mod log_zip_tests {
         assert!(!valid_entry_name(""));
     }
 }
+
+/// 音核五平台聚合搜索（只查元数据，不取播放地址）。
+#[tauri::command]
+pub async fn music_search(query: String) -> Result<xuyu_engine::music_search::MusicSearchResult, String> {
+    xuyu_engine::music_search::music_search(&query, 10).await
+}
+
+/// 拉取用户音源链接文本（导入 MusicFree 插件/洛雪脚本/订阅）。
+#[tauri::command]
+pub async fn music_fetch_source(url: String) -> Result<String, String> {
+    xuyu_engine::music_search::fetch_source_text(&url).await
+}
+
+/// 音源取链：执行用户导入的 MusicFree 插件/洛雪脚本解析播放地址。
+#[tauri::command]
+pub async fn music_resolve_url(
+    sources: Vec<xuyu_engine::music_resolve::ResolveSource>,
+    song: xuyu_engine::music_resolve::ResolveSong,
+) -> Result<String, String> {
+    xuyu_engine::music_resolve::music_resolve_url(sources, song).await
+}

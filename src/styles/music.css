@@ -77,3 +77,10 @@
   background: var(--music-accent);
 }
 .music-float-ball--edge { background: var(--music-float-bg); color: var(--music-accent); backdrop-filter: blur(14px); }
+.music-source,.music-netsearch{margin:16px 0;padding:14px;border-radius:16px;background:var(--music-surface,var(--surface));display:flex;flex-direction:column;gap:10px}
+.music-source h2,.music-netsearch h2{margin:0;font-size:16px}
+.music-source p,.music-netsearch p{margin:0;font-size:13px;opacity:.75;line-height:1.5}
+.music-source input,.music-source textarea,.music-netsearch input{width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--music-track,#ddd);background:transparent;color:inherit}
+.music-source__row{display:flex;gap:8px;flex-wrap:wrap}
+.music-source__row button,.music-netsearch button{padding:9px 14px;border-radius:999px;border:0;background:var(--music-accent,#476b9c);color:#fff}
+.music-source__msg{font-size:13px}

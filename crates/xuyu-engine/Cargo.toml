@@ -32,6 +32,11 @@ futures-util = "0.3"
 # 内嵌记忆核（2027-01-01 起与絮记完全独立、各自一份）：path 依赖本仓副本，不再锁絮记 tag。
 xuyu-memory-core = { path = "../xuyu-memory-core" }
 
+# 内嵌音核取链层（独立副本，改插件层两边都要改）
+music-core = { path = "../music-core" }
+plugin-musicfree = { path = "../plugin-musicfree" }
+plugin-lx = { path = "../plugin-lx" }
+
 [dev-dependencies]
 tempfile = "3"
 sha2 = "0.10"

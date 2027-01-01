@@ -1,12 +1,24 @@
 [workspace]
 resolver = "2"
-members = ["crates/xuyu-engine", "crates/xuyu-memory-core", "src-tauri"]
+members = ["crates/xuyu-engine", "crates/xuyu-memory-core", "crates/music-core", "crates/plugin-musicfree", "crates/plugin-lx", "src-tauri"]
 
 [workspace.package]
-version = "1.0.45"
+version = "1.0.46"
 edition = "2021"
 license = "MIT"
 authors = ["Xuyu"]
+repository = "https://github.com/yac0v0/xuyumob"
+
+# 内嵌音核插件层（2027-01-01 自 yinkernel 复制，独立各一份）共用依赖。
+# reqwest 0.12 与引擎 0.13 并存：插件层用 blocking + webpki 根证书（Android 可用）。
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking", "gzip"] }
+urlencoding = "2"
 
 [profile.release]
 opt-level = "s"

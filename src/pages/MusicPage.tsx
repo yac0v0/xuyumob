@@ -20,6 +20,11 @@ import {
   type MusicTrack,
 } from "../lib/music";
 import { navigate } from "../lib/router";
+import {
+  PLATFORM_LABEL, exportMusicSources, importMusicSourceCode, importMusicSourceFromUrl,
+  importMusicSourcesBackup, removeMusicSource, searchMusic, setMusicSourceEnabled,
+  useMusicSources, type MusicSearchSong,
+} from "../lib/music-source";
 
 function uid() {
   return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -112,6 +117,8 @@ export function MusicTab() {
               </button>
               <button type="button" onClick={() => musicNext()} aria-label="下一首">⏭</button>
             </div>
+            {s.resolving ? <p className="music-source__msg" role="status">正在用音源取链…</p> : null}
+            {s.error ? <p className="music-source__msg" role="alert">{s.error}</p> : null}
             <details className="music-lyric-edit">
               <summary>歌词（粘贴 LRC）</summary>
               <textarea
@@ -150,6 +157,9 @@ export function MusicTab() {
           </button>
         </div>
 
+
+        <MusicSourceSection />
+        <MusicNetSearch />
         <input
           className="music-search"
           value={query}
@@ -163,7 +173,7 @@ export function MusicTab() {
               <button type="button" className="music-list__main" onClick={() => musicPlayAt(i)}>
                 <span className="music-list__title">{t.title}</span>
                 <span className="music-list__sub">
-                  {[t.artist, t.duration ? fmtTime(t.duration) : "", t.kind === "local" ? "本地" : "直链"].filter(Boolean).join(" · ")}
+                  {[t.artist, t.duration ? fmtTime(t.duration) : "", t.kind === "local" ? "本地" : t.kind === "search" ? (PLATFORM_LABEL[t.platform ?? ""] ?? "搜索") : "直链"].filter(Boolean).join(" · ")}
                 </span>
               </button>
               <button type="button" aria-label={`移除 ${t.title}`} onClick={() => musicRemove(t.id)}>
@@ -243,7 +253,7 @@ export function FloatingPlayer() {
         <button type="button" className="music-float__main" aria-label="播放队列" onClick={() => setQueueOpen(true)}>
           <span className="music-float__title">{cur.title}</span>
           <span className="music-float__sub">
-            {fmtTime(s.position)} / {fmtTime(total)}
+            {s.resolving ? "取链中…" : s.error ? "取链失败，点开音乐页看原因" : `${fmtTime(s.position)} / ${fmtTime(total)}`}
             {cur.artist ? ` · ${cur.artist}` : ""}
           </span>
           <span className="music-float__bar">
@@ -274,7 +284,7 @@ export function FloatingPlayer() {
                   }}
                 >
                   <span className="music-list__title">{t.title}</span>
-                  <span className="music-list__sub">{t.artist || (t.kind === "local" ? "本地" : "直链")}</span>
+                  <span className="music-list__sub">{t.artist || (t.kind === "local" ? "本地" : t.kind === "search" ? (PLATFORM_LABEL[t.platform ?? ""] ?? "搜索") : "直链")}</span>
                 </button>
               </li>
             ))}
@@ -282,5 +292,109 @@ export function FloatingPlayer() {
         </Sheet>
       ) : null}
     </>
+  );
+}
+
+function MusicSourceSection() {
+  const sources = useMusicSources();
+  const [url, setUrl] = useState("");
+  const [paste, setPaste] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const run = async (fn: () => Promise<string> | string) => {
+    setBusy(true); setMsg("");
+    try { setMsg(await fn()); } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    setBusy(false);
+  };
+  return (
+    <section className="music-source" aria-label="音源导入">
+      <h2>音源导入</h2>
+      <p>导入你自己的 MusicFree 插件或洛雪脚本（链接、文件、粘贴代码、订阅列表均可）。絮语不内置音源。导入后点搜索到的歌曲即可用音源取链播放（脚本在本机沙箱执行）。</p>
+      <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="音源 / 订阅链接 https://…" aria-label="音源链接" />
+      <div className="music-source__row">
+        <button type="button" disabled={busy || !url.trim()} onClick={() => void run(async () => {
+          const done = await importMusicSourceFromUrl(url);
+          setUrl("");
+          return `已导入 ${done.length} 个音源：${done.map((d) => d.name).join("、")}`;
+        })}>从链接导入</button>
+        <button type="button" disabled={busy} onClick={() => fileRef.current?.click()}>从文件导入</button>
+        <input ref={fileRef} type="file" accept=".js,.json,.txt,text/javascript,application/json" hidden aria-label="选择音源文件"
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+            void run(async () => { const text = await f.text();
+              try { return `已导入音源：${importMusicSourceCode(text).name}`; }
+              catch { return `已恢复 ${importMusicSourcesBackup(text)} 个音源备份`; } }); }} />
+        {sources.length ? <button type="button" onClick={() => {
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(new Blob([exportMusicSources()], { type: "application/json" }));
+          a.download = "xuyu-music-sources.json"; a.click(); URL.revokeObjectURL(a.href);
+        }}>导出备份</button> : null}
+      </div>
+      <textarea value={paste} onChange={(e) => setPaste(e.target.value)} rows={3} placeholder="或粘贴音源脚本代码" aria-label="粘贴音源代码" />
+      <div className="music-source__row">
+        <button type="button" disabled={busy || !paste.trim()} onClick={() => void run(() => {
+          const d = importMusicSourceCode(paste); setPaste(""); return `已导入音源：${d.name}`; })}>导入粘贴的代码</button>
+      </div>
+      {msg ? <p className="music-source__msg" role="status">{msg}</p> : null}
+      <ul className="music-list">
+        {sources.map((src) => (
+          <li key={src.id}>
+            <span className="music-list__main">
+              <span className="music-list__title">{src.name}{src.version ? ` · ${src.version}` : ""}</span>
+              <span className="music-list__sub">{[src.kind === "lx" ? "洛雪脚本" : "MusicFree 插件", src.author, src.platforms.map((p) => PLATFORM_LABEL[p] ?? p).join("/")].filter(Boolean).join(" · ")}</span>
+            </span>
+            <button type="button" aria-label={`${src.enabled ? "停用" : "启用"} ${src.name}`} onClick={() => setMusicSourceEnabled(src.id, !src.enabled)}>{src.enabled ? "已启用" : "已停用"}</button>
+            <button type="button" aria-label={`删除 ${src.name}`} onClick={() => removeMusicSource(src.id)}><Icon name="x" size={16} /></button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function MusicNetSearch() {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<MusicSearchSong[]>([]);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const doSearch = async () => {
+    if (!q.trim() || busy) return;
+    setBusy(true); setMsg("");
+    try {
+      const r = await searchMusic(q.trim());
+      setResults(r.songs);
+      setMsg(r.songs.length ? `找到 ${r.songs.length} 首${r.errors.length ? `；部分平台失败：${r.errors.join("；")}` : ""}` : `没找到${r.errors.length ? `：${r.errors.join("；")}` : ""}`);
+    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    setBusy(false);
+  };
+  return (
+    <section className="music-netsearch" aria-label="五平台搜索">
+      <h2>搜索歌曲</h2>
+      <p>网易云 / QQ音乐 / 酷狗 / 酷我 / 咪咕聚合搜索（只查歌名歌手专辑，不取播放地址）。点「播放」用已导入音源取链播放，或先加入队列。</p>
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="歌名或歌手" aria-label="搜索歌曲"
+        onKeyDown={(e) => { if (e.key === "Enter") void doSearch(); }} />
+      <div className="music-source__row">
+        <button type="button" disabled={busy || !q.trim()} onClick={() => void doSearch()}>{busy ? "搜索中…" : "搜索"}</button>
+      </div>
+      {msg ? <p className="music-source__msg" role="status">{msg}</p> : null}
+      <ul className="music-list">
+        {results.map((song) => (
+          <li key={`${song.source}-${song.id}`}>
+            <span className="music-list__main">
+              <span className="music-list__title">{song.title}</span>
+              <span className="music-list__sub">{[song.artist, song.album, PLATFORM_LABEL[song.source] ?? song.source, song.durationSecs ? fmtTime(song.durationSecs) : ""].filter(Boolean).join(" · ")}</span>
+            </span>
+            <button type="button" aria-label={`播放 ${song.title}`} onClick={() => {
+              musicAddTracks([{ id: uid(), title: song.title, artist: song.artist, album: song.album ?? "", kind: "search", src: "", duration: song.durationSecs ?? 0, platform: song.source, extra: song.extra }], true);
+              setMsg(`取链播放：《${song.title}》`);
+            }}>播放</button>
+            <button type="button" aria-label={`加入队列 ${song.title}`} onClick={() => {
+              musicAddTracks([{ id: uid(), title: song.title, artist: song.artist, album: song.album ?? "", kind: "search", src: "", duration: song.durationSecs ?? 0, platform: song.source, extra: song.extra }]);
+              setMsg(`已加入队列：《${song.title}》`);
+            }}>加入队列</button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
