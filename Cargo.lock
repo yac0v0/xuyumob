@@ -2189,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "music-core"
-version = "1.0.46"
+version = "1.0.47"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2639,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-lx"
-version = "1.0.46"
+version = "1.0.47"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-musicfree"
-version = "1.0.46"
+version = "1.0.47"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5169,7 +5169,7 @@ dependencies = [
 
 [[package]]
 name = "xuyu-engine"
-version = "1.0.46"
+version = "1.0.47"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -5209,7 +5209,7 @@ dependencies = [
 
 [[package]]
 name = "xuyumob"
-version = "1.0.46"
+version = "1.0.47"
 dependencies = [
  "base64 0.22.1",
  "chrono",

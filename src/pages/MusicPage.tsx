@@ -36,6 +36,8 @@ export function MusicTab() {
   const [query, setQuery] = useState("");
   const [url, setUrl] = useState("");
   const [urlTitle, setUrlTitle] = useState("");
+  // 导入区默认收起，切换栏展开其一，再点收回
+  const [importTab, setImportTab] = useState<"local" | "source" | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const lines = parseLrc(cur?.lyrics);
   const curLyric = lyricAt(cur?.lyrics, s.position);
@@ -118,7 +120,7 @@ export function MusicTab() {
               <button type="button" onClick={() => musicNext()} aria-label="下一首">⏭</button>
             </div>
             {s.resolving ? <p className="music-source__msg" role="status">正在用音源取链…</p> : null}
-            {s.error ? <p className="music-source__msg" role="alert">{s.error}</p> : null}
+            {s.error ? <p className="music-source__msg is-error" role="alert">{s.error}</p> : null}
             <details className="music-lyric-edit">
               <summary>歌词（粘贴 LRC）</summary>
               <textarea
@@ -134,7 +136,13 @@ export function MusicTab() {
           <p className="music-empty">还没有歌曲。导入本地音频或粘贴直链开始听；音核不内置音源，歌由你导入。AI 只在你问起时才读取播放状态。</p>
         )}
 
-        <div className="music-import">
+        <div className="music-import-tabs" role="tablist" aria-label="导入方式">
+          <button type="button" role="tab" aria-selected={importTab === "local"} className={importTab === "local" ? "is-active" : ""}
+            onClick={() => setImportTab(importTab === "local" ? null : "local")}>本地 / 直链{importTab === "local" ? " ▴" : " ▾"}</button>
+          <button type="button" role="tab" aria-selected={importTab === "source"} className={importTab === "source" ? "is-active" : ""}
+            onClick={() => setImportTab(importTab === "source" ? null : "source")}>音源导入{importTab === "source" ? " ▴" : " ▾"}</button>
+        </div>
+        <div className="music-import" hidden={importTab !== "local"}>
           <button type="button" className="music-import__btn" onClick={() => fileRef.current?.click()}>
             导入本地音频
           </button>
@@ -158,7 +166,7 @@ export function MusicTab() {
         </div>
 
 
-        <MusicSourceSection />
+        <div hidden={importTab !== "source"}><MusicSourceSection /></div>
         <MusicNetSearch />
         <input
           className="music-search"
@@ -300,11 +308,12 @@ function MusicSourceSection() {
   const [url, setUrl] = useState("");
   const [paste, setPaste] = useState("");
   const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const run = async (fn: () => Promise<string> | string) => {
-    setBusy(true); setMsg("");
-    try { setMsg(await fn()); } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    setBusy(true); setMsg(""); setErr("");
+    try { setMsg(await fn()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     setBusy(false);
   };
   return (
@@ -336,6 +345,7 @@ function MusicSourceSection() {
           const d = importMusicSourceCode(paste); setPaste(""); return `已导入音源：${d.name}`; })}>导入粘贴的代码</button>
       </div>
       {msg ? <p className="music-source__msg" role="status">{msg}</p> : null}
+      {err ? <p className="music-source__msg is-error" role="alert">{err}</p> : null}
       <ul className="music-list">
         {sources.map((src) => (
           <li key={src.id}>
@@ -356,15 +366,16 @@ function MusicNetSearch() {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<MusicSearchSong[]>([]);
   const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const doSearch = async () => {
     if (!q.trim() || busy) return;
-    setBusy(true); setMsg("");
+    setBusy(true); setMsg(""); setErr("");
     try {
       const r = await searchMusic(q.trim());
       setResults(r.songs);
       setMsg(r.songs.length ? `找到 ${r.songs.length} 首${r.errors.length ? `；部分平台失败：${r.errors.join("；")}` : ""}` : `没找到${r.errors.length ? `：${r.errors.join("；")}` : ""}`);
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     setBusy(false);
   };
   return (
@@ -377,6 +388,7 @@ function MusicNetSearch() {
         <button type="button" disabled={busy || !q.trim()} onClick={() => void doSearch()}>{busy ? "搜索中…" : "搜索"}</button>
       </div>
       {msg ? <p className="music-source__msg" role="status">{msg}</p> : null}
+      {err ? <p className="music-source__msg is-error" role="alert">{err}</p> : null}
       <ul className="music-list">
         {results.map((song) => (
           <li key={`${song.source}-${song.id}`}>

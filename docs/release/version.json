@@ -1,8 +1,8 @@
 {
-  "version": "1.0.46",
-  "versionCode": 1000056,
-  "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.46/xuyu-1.0.46-arm64.apk",
+  "version": "1.0.47",
+  "versionCode": 1000057,
+  "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.47/xuyu-1.0.47-arm64.apk",
   "sha256": "210d9b353866780ba7f4d2bf4cd894dc7e21aabbe8695a41b1078f01b16dcd4d",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.46：音源导入（链接/订阅/文件/粘贴，MusicFree 与洛雪脚本）+五平台聚合搜索+音源取链播放（QuickJS 沙箱，不内置音源）。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.47：音乐导入区折叠切换、音源/搜索/取链命令 ACL 补齐（修 music_fetch_source 报错）、报错标红。"
 }

@@ -1,17 +1,17 @@
 {
   "baseline": "b47a620",
-  "total": 135,
-  "note": "单一事实源(canonical): scripts/command-tiers.json 入仓; capabilities/default.json 与 build.rs 命令块由 check-command-acl.py --write 生成,手改会被 check 判 stale。分级只决定审查/未来确认门,不改变 ACL allow/deny。 1.0.29 合入:导出扫描新增 backup_scan/chara_export_scan/friend_pack_scan(S1),handler 129→132,allow 125→128,deny 4/core 5 不变;handler_order 中 backup_scan 置 backup_stats 后、backup_export 前(扫描先于导出),另两条位置同导出扫描首版 patch。 全局日志轮:log_line 前端中央日志器开始调用(deny→allow),新增 log_export(S1,全量日志二次打码导出),handler 132→133,allow 128→130,deny 4→3。 日志导出落点轮:新增 log_export_save(S1,保存到 exports/ 回路径),handler 133→134。 DeepSeek 导出导入轮:新增 deepseek_import(A_write,前端解析预览后事务落朋友+消息),handler 134→135。",
+  "total": 141,
+  "note": "单一事实源(canonical): scripts/command-tiers.json 入仓; capabilities/default.json 与 build.rs 命令块由 check-command-acl.py --write 生成,手改会被 check 判 stale。分级只决定审查/未来确认门,不改变 ACL allow/deny。 1.0.29 合入:导出扫描新增 backup_scan/chara_export_scan/friend_pack_scan(S1),handler 129→132,allow 125→128,deny 4/core 5 不变;handler_order 中 backup_scan 置 backup_stats 后、backup_export 前(扫描先于导出),另两条位置同导出扫描首版 patch。 全局日志轮:log_line 前端中央日志器开始调用(deny→allow),新增 log_export(S1,全量日志二次打码导出),handler 132→133,allow 128→130,deny 4→3。 日志导出落点轮:新增 log_export_save(S1,保存到 exports/ 回路径),handler 133→134。 DeepSeek 导出导入轮:新增 deepseek_import(A_write,前端解析预览后事务落朋友+消息),handler 134→135。 1.0.4x 音核/MCP/日志ZIP轮:新增 log_export_zip/mcp_set_enabled/music_fetch_source/music_resolve_url(S1,敏感导出/开本地服务/不可信脚本拉取与沙箱执行),mcp_status/music_search(R_benign,状态与无凭据聚合搜索),handler 135→141,allow 132→138。此前漏登记致 music_fetch_source 等被 ACL 拒绝,本轮补齐。",
   "counts": {
-    "S": 51,
+    "S": 55,
     "S0": 19,
-    "S1": 32,
+    "S1": 36,
     "A": 43,
     "A_destructive": 13,
     "A_write": 30,
-    "R": 41,
+    "R": 43,
     "R_sensitive": 26,
-    "R_benign": 15
+    "R_benign": 17
   },
   "definition": {
     "S0": "不可逆/整包外泄导入/安装/凭据写:未来原生确认或应用锁复核的候选集(需用户拍板,本轮不加UX)",
@@ -74,7 +74,11 @@
     "provider_test",
     "setting_get",
     "update_download",
-    "update_verify_signature"
+    "update_verify_signature",
+    "log_export_zip",
+    "mcp_set_enabled",
+    "music_fetch_source",
+    "music_resolve_url"
   ],
   "A_destructive": [
     "chat_delete_message",
@@ -166,7 +170,9 @@
     "plugin_theme_variables",
     "system_insets",
     "token_budget",
-    "update_check"
+    "update_check",
+    "mcp_status",
+    "music_search"
   ],
   "flags": {
     "untrusted_parser": [
@@ -180,7 +186,8 @@
     ],
     "network_no_credential": [
       "update_check",
-      "plugin_registry_fetch"
+      "plugin_registry_fetch",
+      "music_search"
     ],
     "possibly_overgraded_local": [
       "chat_compress",
@@ -209,11 +216,17 @@
     "log_tail",
     "log_export",
     "log_export_save",
+    "log_export_zip",
+    "mcp_status",
+    "mcp_set_enabled",
     "system_insets",
     "system_set_appearance",
     "theme_bg_save",
     "theme_bg_remove",
     "theme_bg_load",
+    "music_search",
+    "music_fetch_source",
+    "music_resolve_url",
     "backup_stats",
     "backup_scan",
     "backup_export",

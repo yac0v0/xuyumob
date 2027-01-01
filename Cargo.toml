@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/xuyu-engine", "crates/xuyu-memory-core", "crates/music-core", "crates/plugin-musicfree", "crates/plugin-lx", "src-tauri"]
 
 [workspace.package]
-version = "1.0.46"
+version = "1.0.47"
 edition = "2021"
 license = "MIT"
 authors = ["Xuyu"]
