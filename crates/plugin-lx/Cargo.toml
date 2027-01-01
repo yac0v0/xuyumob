@@ -13,7 +13,7 @@ serde_json = { workspace = true }
 async-trait = { workspace = true }
 anyhow = { workspace = true }
 reqwest = { workspace = true }
-rquickjs = "0.8"
+rquickjs = { version = "0.8", features = ["bindgen"] }
 tokio = { workspace = true }
 flate2 = "1"
 urlencoding = { workspace = true }

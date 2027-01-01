@@ -19,6 +19,13 @@ yes | "$SDK" --licenses >/dev/null || true
 "$SDK" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
 export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 export ANDROID_NDK_ROOT="$NDK_HOME"
+# rquickjs 无预置 Android 绑定，bindgen 现场生成需 NDK sysroot + libclang
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot --target=aarch64-linux-android29"
+export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--sysroot=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot --target=x86_64-linux-android29"
+if ! ls /usr/lib/llvm-*/lib/libclang.so* >/dev/null 2>&1 && ! ls /usr/lib/x86_64-linux-gnu/libclang*.so* >/dev/null 2>&1; then
+  sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev || true
+fi
+for d in /usr/lib/llvm-*/lib; do [ -d "$d" ] && export LIBCLANG_PATH="$d"; done
 chmod +x src-tauri/gen/android/gradlew || true
 
 # App 图标（正式版定版：柳枝柳絮粉白）以 base64 内嵌，构建时解码生成全密度
