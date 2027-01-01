@@ -32,6 +32,7 @@ import mapPin from "../assets/icons/map-pin.svg?raw";
 import messageCircle from "../assets/icons/message-circle.svg?raw";
 import messageSquare from "../assets/icons/message-square.svg?raw";
 import mic from "../assets/icons/mic.svg?raw";
+import music from "../assets/icons/music.svg?raw";
 import monitor from "../assets/icons/monitor.svg?raw";
 import moon from "../assets/icons/moon.svg?raw";
 import moreHorizontal from "../assets/icons/more-horizontal.svg?raw";
@@ -99,6 +100,7 @@ const ICONS: Record<string, string> = {
   "message-circle": messageCircle,
   "message-square": messageSquare,
   mic,
+  music,
   monitor,
   moon,
   "more-horizontal": moreHorizontal,

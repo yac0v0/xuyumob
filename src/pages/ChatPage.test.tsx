@@ -194,7 +194,7 @@ describe("ChatPage", () => {
     await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "在吗" } });
     fireEvent.click(screen.getByTestId("chat-send"));
-    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined, null, null));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined, null, null, null));
     // 发送后进入生成态 → 停止键
     await waitFor(() => expect(screen.getByTestId("chat-stop")).toBeTruthy());
     fireEvent.click(screen.getByTestId("chat-stop"));
@@ -541,7 +541,7 @@ describe("定版：顶栏状态点 / 头像直达 / 引用 / 作息开关 / 插�
     fireEvent.click(screen.getByText("关闭"));
     expect(screen.getByTestId("chat-status-dot").className).toContain("status-dot--ok");
     fireEvent.click(screen.getByTestId("chat-send"));
-    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined, null, null));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined, null, null, null));
   });
 
   it("插件宿主四挂点就位：chat.attach/chat.emoji/message.actions/chat.settings", async () => {
@@ -809,7 +809,7 @@ describe("批次A定版：存量名片渲染/重发仅自己/日分隔/附件去
     fireEvent.click(screen.getByTestId("msg-menu-u1"));
     fireEvent.click(await screen.findByTestId("msg-action-retry"));
     await waitFor(() =>
-      expect(chatApiMock.send).toHaveBeenCalledWith("f1", "我的话", undefined, null, null),
+      expect(chatApiMock.send).toHaveBeenCalledWith("f1", "我的话", undefined, null, null, null),
     );
   });
 

@@ -296,3 +296,12 @@ App 按三源降级拉取（https only）。每条：
 | 变体图片不合规 | asset 不在包里/魔数不符/超 512KB/路径写法非法 |
 | 装上没反应 | 旧版应用 bug 已修（1.0.23 起安装自动应用+对账自愈）；先确认 App 版本，再查包 |
 | 没官方徽标/不能一键更新 | 未签名或未钉扎（第 6 节），不是包坏了 |
+
+
+## 音核模块美化变量
+
+主题包 `variables.json` 可覆盖 `--music-*` 变量美化音乐页、悬浮播放条与圆钮
+（只改外观，碰不到播放与 AI 读取规则）：`--music-accent`、`--music-accent-ink`、
+`--music-accent-soft`、`--music-surface`、`--music-cover-bg`、`--music-cover-ink`、
+`--music-float-bg`、`--music-track`、`--music-radius`、`--music-shadow`。
+不覆盖时默认跟随全局主题 token。

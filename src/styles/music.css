@@ -1,0 +1,79 @@
+/* 音核模块：全部走 --music-* 变量（默认映射主题 token），
+   主题/插件包用 cssVars 覆盖 --music-* 即可美化，只改外观。 */
+.music-page { display: flex; flex-direction: column; height: 100%; }
+.music-body { overflow-y: auto; padding: 0 var(--page-x) 120px; }
+.music-now { text-align: center; padding: var(--sp-4) 0; }
+.music-cover {
+  width: 132px; height: 132px; margin: 0 auto var(--sp-3);
+  display: grid; place-items: center; border-radius: var(--music-radius, 20px);
+  background: var(--music-cover-bg); color: var(--music-cover-ink);
+  box-shadow: var(--music-shadow);
+}
+.music-now__title { font-size: var(--fs-title); font-weight: 600; color: var(--ink); }
+.music-now__sub { color: var(--ink-2); font-size: var(--fs-sub); margin-top: 2px; }
+.music-lyrics { margin: var(--sp-3) 0 0; color: var(--ink-3); font-size: var(--fs-sub); }
+.music-lyrics p { margin: 2px 0; }
+.music-lyrics p.is-current { color: var(--music-accent); font-weight: 600; }
+.music-progress { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-4); color: var(--ink-2); font-size: var(--fs-cap); }
+.music-progress input { flex: 1; accent-color: var(--music-accent); }
+.music-controls { display: flex; justify-content: center; align-items: center; gap: var(--sp-5); margin-top: var(--sp-3); }
+.music-controls button { background: none; border: 0; font-size: 22px; color: var(--ink); cursor: pointer; }
+.music-controls .music-play {
+  width: 56px; height: 56px; border-radius: 50%;
+  background: var(--music-accent); color: var(--music-accent-ink); font-size: 24px;
+}
+.music-lyric-edit { margin-top: var(--sp-3); text-align: left; color: var(--ink-2); font-size: var(--fs-sub); }
+.music-lyric-edit textarea { width: 100%; margin-top: var(--sp-2); }
+.music-empty { color: var(--ink-2); line-height: 1.6; padding: var(--sp-5) 0; }
+.music-import { display: grid; gap: var(--sp-2); margin: var(--sp-4) 0; }
+.music-import input, .music-search {
+  width: 100%; box-sizing: border-box; padding: 10px 12px;
+  border: 1px solid var(--line-2); border-radius: var(--r-md);
+  background: var(--music-surface); color: var(--ink); font-size: var(--fs-body);
+}
+.music-import__btn {
+  padding: 11px; border: 0; border-radius: var(--r-md); cursor: pointer;
+  background: var(--music-accent-soft); color: var(--music-accent); font-weight: 600;
+}
+.music-list { list-style: none; margin: var(--sp-3) 0 0; padding: 0; }
+.music-list li {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: 10px 12px; border-radius: var(--r-md); background: var(--music-surface);
+  margin-bottom: 6px;
+}
+.music-list li.is-current { outline: 1.5px solid var(--music-accent); }
+.music-list__main { flex: 1; text-align: left; background: none; border: 0; cursor: pointer; display: grid; gap: 2px; min-width: 0; }
+.music-list__title { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-list__sub { color: var(--ink-3); font-size: var(--fs-cap); }
+.music-list li > button:last-child { background: none; border: 0; color: var(--ink-3); cursor: pointer; }
+
+/* 悬浮播放条：浮层不占版面，切页/聊天都不阻挡内容 */
+.music-float {
+  position: fixed; left: 12px; right: 12px; z-index: 60;
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: var(--music-radius, 18px);
+  background: var(--music-float-bg); color: var(--ink);
+  box-shadow: var(--music-shadow); backdrop-filter: blur(14px);
+  touch-action: none; user-select: none;
+}
+.music-float button { background: none; border: 0; color: inherit; cursor: pointer; }
+.music-float__cover {
+  width: 42px; height: 42px; flex: none; display: grid; place-items: center;
+  border-radius: 12px; background: var(--music-cover-bg); color: var(--music-cover-ink);
+}
+.music-float__main { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: left; }
+.music-float__title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-float__sub { color: var(--ink-2); font-size: var(--fs-cap); }
+.music-float__bar { height: 3px; border-radius: 2px; background: var(--music-track); overflow: hidden; margin-top: 3px; }
+.music-float__bar span { display: block; height: 100%; background: var(--music-accent); }
+.music-float__play { font-size: 22px; width: 40px; height: 40px; flex: none; }
+.music-float-ball {
+  position: fixed; right: 14px; z-index: 60; width: 52px; height: 52px;
+  border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center;
+  color: var(--music-accent-ink); box-shadow: var(--music-shadow);
+}
+.music-float-ball span {
+  width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--music-accent);
+}
+.music-float-ball--edge { background: var(--music-float-bg); color: var(--music-accent); backdrop-filter: blur(14px); }

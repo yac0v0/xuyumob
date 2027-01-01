@@ -10,6 +10,7 @@ import "./styles/shell.css";
 import "./styles/forms.css";
 import "./styles/chat.css";
 import "./styles/social.css";
+import "./styles/music.css";
 
 installGlobalErrorLogging();
 logInfo("app", "startup", {

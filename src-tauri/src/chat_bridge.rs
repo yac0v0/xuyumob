@@ -708,6 +708,7 @@ fn prepare(
     quote_content: Option<&str>,
     quote_id: Option<&str>,
     quote_author: Option<&str>,
+    ephemeral_context: Option<&str>,
     insert_user_row: bool,
     exclude_message_id: Option<&str>,
 ) -> Result<Prepared, String> {
@@ -1082,6 +1083,7 @@ fn prepare(
             .and_then(|m| m.get("allowPrivateHttp").and_then(Value::as_bool))
             .unwrap_or(false),
         quote_content: quote_content.map(|s| s.to_string()),
+        ephemeral_context: ephemeral_context.map(|s| s.to_string()),
         // 1.0.18 昵称注入：只读 me.profile 的昵称字段（隔离原则——不带签名/
         // 头像/其他朋友数据）；清洗换行与控制字符并限长，防昵称夹带指令；
         // 未设昵称不注入（不回退「我」冒充昵称）。人设身份优先见引擎组装。
@@ -1158,6 +1160,8 @@ pub struct ChatSendInput {
     /// M9③：引用原消息 id/作者，随 meta.quote 落库供精确跳转。
     pub quote_id: Option<String>,
     pub quote_author: Option<String>,
+    /// 本轮易变上下文（音核快照）：只进本轮 prompt，不落库。
+    pub ephemeral_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1435,6 +1439,7 @@ pub fn chat_send(
         input.quote_content.as_deref(),
         input.quote_id.as_deref(),
         input.quote_author.as_deref(),
+        input.ephemeral_context.as_deref(),
         true,
         None,
     ) {
@@ -1550,6 +1555,7 @@ pub fn chat_retry(
         quote.as_deref(),
         quote_id.as_deref(),
         quote_author.as_deref(),
+        None,
         false,
         Some(&user_message_id),
     ) {
@@ -2385,7 +2391,7 @@ mod tests {
             "http://api.openai.com/v1",
             r#"{"mode":"structured","fields":{"description":"测试人设"}}"#,
         );
-        let err = prepare(&state, FRIEND, "你好", None, None, None, true, None)
+        let err = prepare(&state, FRIEND, "你好", None, None, None, None, true, None)
             .err()
             .expect("公网 http 必须拒绝，防止 Key 明文发出");
         assert!(
@@ -2412,7 +2418,7 @@ mod tests {
             provider.meta = "{}".to_string();
             xuyu_engine::db::ops::update_provider(conn, &provider).expect("update meta");
         }
-        let err = prepare(&state, FRIEND, "你好", None, None, None, true, None)
+        let err = prepare(&state, FRIEND, "你好", None, None, None, None, true, None)
             .err()
             .expect("私网 http 未勾选必须拒绝");
         assert!(
@@ -2565,6 +2571,7 @@ mod tests {
                     sampling_overrides: None,
                     reasoning_effort: None,
                     recalled_originals: None,
+                    ephemeral_context: None,
                 }
             };
             let base_of = |pid: &str| -> String {
@@ -2976,6 +2983,7 @@ mod tests {
             quote.as_deref(),
             quote_id.as_deref(),
             quote_author.as_deref(),
+            None,
             false,
             Some("u-target"),
         )
@@ -3062,7 +3070,7 @@ mod tests {
             }
         }
         let prepared =
-            prepare(&state, FRIEND, "新消息", None, None, None, true, None).expect("prepare");
+            prepare(&state, FRIEND, "新消息", None, None, None, None, true, None).expect("prepare");
         assert!(
             prepared.params.history.len() < 10,
             "超窗历史必须裁剪，实际保留 {}",
@@ -3197,7 +3205,7 @@ mod tests {
 
         let state = seed(temp.path(), &base_url);
         let prepared =
-            prepare(&state, FRIEND, "你好", None, None, None, true, None).expect("prepare");
+            prepare(&state, FRIEND, "你好", None, None, None, None, true, None).expect("prepare");
         let (tx, mut rx) = stream_channel();
         let send_result =
             rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });

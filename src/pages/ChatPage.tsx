@@ -28,6 +28,7 @@ import {
   type ChatStreamEvent,
 } from "../lib/api";
 import { goBack, navigate, useNav } from "../lib/router";
+import { musicSnapshotForAsk } from "../lib/music";
 import {
   normalizeSoundChoice,
   normalizeTtsVoice,
@@ -1866,7 +1867,8 @@ export function ChatPage({
     try {
       // M9③：引用原消息 id/作者随发送传后端，落 meta.quoteId/quoteRole，
       // 跳转精确匹配、原消息删除后后端补 quoteDeleted 标记。
-      await chatApi.send(friendId, text, quoteText ?? undefined, quoteTargetId, quoteTargetRole);
+      // 音核：用户问了才读播放快照（本地判定，普通聊天 null 零注入）
+      await chatApi.send(friendId, text, quoteText ?? undefined, quoteTargetId, quoteTargetRole, musicSnapshotForAsk(text));
       // 已受理：发送状态行撤下（落库行 finished 时整列刷新同口径）
       setBubbles((prev) => prev.map((b) => (b.row.id === optimisticId ? { ...b, row: { ...b.row, status: "done" } } : b)));
       if (clearInput) {

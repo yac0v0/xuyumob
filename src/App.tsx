@@ -10,6 +10,7 @@ import { applyCustomCss, applyTheme, loadTheme, reconcileThemePacks, saveTheme }
 import { backfillOnboardingFlag, onboardingDone, shouldSkipOnboarding } from "./lib/onboarding";
 import { SecondaryPage, preloadSecondaryPages } from "./pages/SecondaryPage";
 import { TAB_CONTENT } from "./pages/TabPages";
+import { FloatingPlayer } from "./pages/MusicPage";
 
 export default function App() {
   useKeyboardWatcher();
@@ -210,6 +211,7 @@ void api
         <PageExitHost exit={nav.exit} />
       </main>
       {route.kind === "tab" ? <TabBar active={route.tab} /> : null}
+      <FloatingPlayer />
       {exitToast ? (
         <div className="toast" role="status" data-testid="exit-toast">
           {exitToast}

@@ -796,7 +796,7 @@ export const chatApi = {
   messages: (friendId: string, limit?: number, beforeMs?: number, beforeRowId?: number) =>
     invoke<ChatMessageRow[]>("chat_messages", { friendId, limit: limit ?? null, beforeMs: beforeMs ?? null, beforeRowId: beforeRowId ?? null }),
   deleteMessage: (friendId: string, id: string) => invoke<boolean>("chat_delete_message", { friendId, id }),
-  send: async (friendId: string, content: string, quoteContent?: string, quoteId?: string | null, quoteAuthor?: string | null) => {
+  send: async (friendId: string, content: string, quoteContent?: string, quoteId?: string | null, quoteAuthor?: string | null, ephemeralContext?: string | null) => {
     try {
       await invoke<void>("chat_send", {
         input: {
@@ -805,6 +805,7 @@ export const chatApi = {
           quoteContent: quoteContent ?? null,
           quoteId: quoteId ?? null,
           quoteAuthor: quoteAuthor ?? null,
+          ephemeralContext: ephemeralContext ?? null,
         },
       });
       // 只记字数/token 估算，不记正文

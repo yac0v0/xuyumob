@@ -21,7 +21,7 @@ function reset(locationPath = "/"): void {
 
 describe("router 基础匹配", () => {
   it("四个一级 Tab 路径全部可匹配", () => {
-    expect(TABS.map((t) => t.key)).toEqual(["messages", "contacts", "moments", "me"]);
+    expect(TABS.map((t) => t.key)).toEqual(["messages", "contacts", "moments", "music", "me"]);
     expect(matchRoute("/messages")).toEqual({ kind: "tab", tab: "messages" });
     expect(matchRoute("/contacts/")).toEqual({ kind: "tab", tab: "contacts" });
     expect(matchRoute("/moments")).toEqual({ kind: "tab", tab: "moments" });

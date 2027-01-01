@@ -243,7 +243,7 @@ describe("移动壳骨架（M0）", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     const tabbar = screen.getByTestId("tabbar");
     expect(tabbar).toBeInTheDocument();
-    for (const key of ["messages", "contacts", "moments", "me"]) {
+    for (const key of ["messages", "contacts", "moments", "music", "me"]) {
       expect(screen.getByTestId(`tab-${key}`)).toBeInTheDocument();
     }
     expect(screen.getByTestId("tab-messages")).toHaveAttribute("aria-current", "page");
@@ -251,7 +251,7 @@ describe("移动壳骨架（M0）", () => {
 
   it("四 Tab 懒挂载：未访问不渲染，首次进入后保持挂载并保留滚动位置", () => {
     boot();
-    const panels = ["messages", "contacts", "moments", "me"].map((key) =>
+    const panels = ["messages", "contacts", "moments", "music", "me"].map((key) =>
       document.querySelector(`.tab-panel[data-tab="${key}"]`) as HTMLElement,
     );
     for (const p of panels) expect(p).not.toBeNull();
@@ -403,10 +403,10 @@ describe("移动壳骨架（M0）", () => {
 
   it("四 Tab 文案与页面标题符合 S2 页面地图", () => {
     boot();
-    const labels = ["tab-messages", "tab-contacts", "tab-moments", "tab-me"].map(
+    const labels = ["tab-messages", "tab-contacts", "tab-moments", "tab-music", "tab-me"].map(
       (id) => screen.getByTestId(id).querySelector(".tab-item__label")?.textContent,
     );
-    expect(labels).toEqual(["消息", "通讯录", "动态", "我的"]);
+    expect(labels).toEqual(["消息", "通讯录", "动态", "音乐", "我的"]);
     // M5 修复轮 P1-18：懒挂载——先切到「我的」再断言其内容
     fireEvent.click(screen.getByTestId("tab-me"));
     const meScroll = screen.getByTestId("scroll-me");

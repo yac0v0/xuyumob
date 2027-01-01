@@ -117,6 +117,8 @@ pub struct SendParams {
     /// 标题命中路由回取的原文块（壳层按摘要关键词查历史消息拼好）：
     /// 摘要只有标题/梗概，问具体细节时回取对应原文注入，易变段。
     pub recalled_originals: Option<String>,
+    /// 本轮易变上下文（如音核播放快照，用户问了才由壳层填）：只进本轮 prompt，不落库不进记忆。
+    pub ephemeral_context: Option<String>,
 }
 
 /// 供壳层创建流事件通道（避免壳层直接依赖 tokio 类型路径）。
@@ -199,6 +201,7 @@ impl SendParams {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             quote_content: optional_string(params, "quoteContent"),
+            ephemeral_context: optional_string(params, "ephemeralContext"),
             user_name: optional_string(params, "userName"),
             friend_name: optional_string(params, "friendName"),
             max_tokens,
@@ -840,6 +843,7 @@ impl ChatEngine {
             RecalledOriginal,
             Emotion,
             Quote,
+            Ephemeral,
         }
         let mut parts: Vec<(Part, String)> = Vec::with_capacity(12);
 
@@ -1132,6 +1136,12 @@ impl ChatEngine {
             ));
         }
 
+        // 本轮易变上下文（音核快照等）：清洗换行防伪造段、限长，只进本轮。
+        if let Some(ctx) = params.ephemeral_context.as_deref().filter(|c| !c.trim().is_empty()) {
+            let ctx: String = ctx.replace(['\n', '\r'], " ").chars().take(600).collect();
+            parts.push((Part::Ephemeral, format!("\n## 内部提示（勿复述/提及）\n{ctx}")));
+        }
+
         // 提示词变量替换：{{char}}/{{user}} 稳定（名字不变字节不变）可进稳定段；
         // 含 {{time}} 的行从稳定段抽出、渲染后进易变段，避免时间断裂稳定前缀。
         {
@@ -1221,6 +1231,8 @@ impl ChatEngine {
                 Part::Memory | Part::RecalledOriginal => estimate.memory_tokens += tokens,
                 Part::Summary => estimate.summary_tokens += tokens,
                 Part::Emotion => estimate.emotion_tokens += tokens,
+                // 本轮易变上下文（音核快照）计入情绪/偶发层占用
+                Part::Ephemeral => estimate.emotion_tokens += tokens,
             }
         }
         estimate.history_tokens = params
@@ -1789,6 +1801,7 @@ mod tests {
             sampling_overrides: None,
             reasoning_effort: None,
             recalled_originals: None,
+            ephemeral_context: None,
         }
     }
 

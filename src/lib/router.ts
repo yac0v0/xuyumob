@@ -9,7 +9,7 @@ import {
   type PageExit,
 } from "./page-exit";
 
-export type TabKey = "messages" | "contacts" | "moments" | "me";
+export type TabKey = "messages" | "contacts" | "moments" | "music" | "me";
 
 export interface TabDef {
   key: TabKey;
@@ -22,6 +22,7 @@ export const TABS: readonly TabDef[] = [
   { key: "messages", path: "/messages", label: "消息", icon: "message-circle" },
   { key: "contacts", path: "/contacts", label: "通讯录", icon: "users" },
   { key: "moments", path: "/moments", label: "动态", icon: "aperture" },
+  { key: "music", path: "/music", label: "音乐", icon: "music" },
   { key: "me", path: "/me", label: "我的", icon: "user" },
 ] as const;
 

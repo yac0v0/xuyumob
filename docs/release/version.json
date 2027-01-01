@@ -1,8 +1,8 @@
 {
-  "version": "1.0.44",
-  "versionCode": 1000054,
-  "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.44/xuyu-1.0.44-arm64.apk",
+  "version": "1.0.45",
+  "versionCode": 1000055,
+  "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.45/xuyu-1.0.45-arm64.apk",
   "sha256": "06e3999bee31f8f16e5ea8defb9aef4acf7959c469da357f48befa070fc3fa47",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.44：等待气泡不消失/表情与表情包模型可读+点击详情+消息页显示一致/提示词包按钮不折行/世界书默认全部常驻注入/思考档位按钮跟模型默认/开关审计/切页标题残影与位置统一/动态封面渐变/我的页去重复标题。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.45：音核音乐页（底栏第五 Tab）+悬浮播放条（切页不阻挡/可拖动收圆钮）+问歌才读歌曲快照（普通聊天零 Token）+音乐插件美化变量。"
 }

@@ -19,6 +19,17 @@
   --accent: #476b9c;
   --accent-ink: #ffffff;
   --accent-soft: #edf2f8;
+  /* 音核模块变量：主题/插件包 cssVars 可覆盖 --music-* 美化（只改外观） */
+  --music-accent: var(--accent);
+  --music-accent-ink: var(--accent-ink);
+  --music-accent-soft: var(--accent-soft);
+  --music-surface: var(--surface-2);
+  --music-cover-bg: linear-gradient(135deg, var(--accent), var(--avatar-fallback));
+  --music-cover-ink: #ffffff;
+  --music-float-bg: color-mix(in srgb, var(--surface) 86%, transparent);
+  --music-track: var(--line-2);
+  --music-radius: 18px;
+  --music-shadow: 0 10px 30px rgb(0 0 0 / 0.16);
   --bubble-self: #e6edf6;
   --bubble-other: #f4f5f7;
   --ok: #1f7a3d; /* 白底 5.37:1 */

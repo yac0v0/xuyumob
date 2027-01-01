@@ -1,4 +1,5 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
+import { MusicTab } from "./MusicPage";
 import { Sheet } from "../components/Sheet";
 import { ExportScanSheet } from "../components/ExportScanSheet";
 import { exportScanNeedsConfirm, type ExportScanReport } from "../lib/export-scan";
@@ -1952,5 +1953,6 @@ export const TAB_CONTENT: Record<TabKey, () => ReactElement> = {
   messages: MessagesTab,
   contacts: ContactsTab,
   moments: MomentsTab,
+  music: MusicTab,
   me: MeTab,
 };
