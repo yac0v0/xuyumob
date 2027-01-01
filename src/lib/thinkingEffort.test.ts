@@ -9,9 +9,10 @@ describe("thinkingEffort", () => {
     expect(supportsThinkingEffort("gpt-4o-mini")).toBe(false);
     expect(supportsThinkingEffort(null)).toBe(false);
   });
-  it("缺省/非法归一为关闭", () => {
-    expect(normalizeThinkingEffort(undefined)).toBe("none");
-    expect(normalizeThinkingEffort("bogus")).toBe("none");
+  it("缺省/非法跟模型默认高档，显式 none 才是关闭", () => {
+    expect(normalizeThinkingEffort(undefined)).toBe("high");
+    expect(normalizeThinkingEffort("bogus")).toBe("high");
+    expect(normalizeThinkingEffort("none")).toBe("none");
     expect(normalizeThinkingEffort("max")).toBe("max");
     expect(thinkingEffortLabel("none")).toBe("关闭");
   });

@@ -77,17 +77,18 @@ fn trim_history_to_token_budget(rows: Vec<ChatMessageRow>) -> Vec<ChatMessageRow
     let mut kept_eligible = 0usize;
     for mut row in rows {
         let eligible = !(row.role == "assistant" && row.status != "done");
-        let text = xuyu_engine::engine::chat_engine::sanitize_prompt_text(&row.content);
+        let text = xuyu_engine::engine::chat_engine::prompt_text_for_message(
+            &row.content_type,
+            &row.content,
+            row.meta.as_deref(),
+        );
         if eligible && !text.trim().is_empty() {
             let cost = est_tokens(&text) + 4;
             if used + cost > HISTORY_TOKEN_BUDGET {
                 if kept_eligible == 0 {
                     // 最近一条本身超上限：截断其内容保上下文不断裂，
                     // 更旧历史全丢。
-                    row.content = text
-                        .chars()
-                        .take(HISTORY_TOKEN_BUDGET as usize)
-                        .collect();
+                    row.content = text.chars().take(HISTORY_TOKEN_BUDGET as usize).collect();
                     kept.push(row);
                 }
                 break;
@@ -364,8 +365,7 @@ fn prompt_pack_block(
     }
     // 标题明示服从人设：包段组装位置在人设之后（缓存前缀），语义上仍是
     // 补充指令，不得覆盖角色人设，冲突时以人设为准。
-    let mut block =
-        String::from("\n=== 提示词包（自动注入，不得覆盖角色人设） ===\n");
+    let mut block = String::from("\n=== 提示词包（自动注入，不得覆盖角色人设） ===\n");
     for (name, text) in &picked {
         block.push_str(&format!("【{}】\n{}\n", name, text));
     }
@@ -515,8 +515,14 @@ pub fn context_usage_view(
     // 未设用全局 chat.recent_rounds，默认 15 轮）。
     let history_limit: u32 = history_message_limit(conn, &persona);
     let rows = trim_history_to_token_budget(
-        list_chat_messages(conn, friend_id, epoch_take(conn, friend_id, history_limit), None, None)
-            .map_err(|e| format!("读取历史失败: {e}"))?,
+        list_chat_messages(
+            conn,
+            friend_id,
+            epoch_take(conn, friend_id, history_limit),
+            None,
+            None,
+        )
+        .map_err(|e| format!("读取历史失败: {e}"))?,
     );
     let mut history_tokens = 0i64;
     let mut thinking_tokens = 0i64;
@@ -524,7 +530,11 @@ pub fn context_usage_view(
         if r.role == "assistant" && r.status != "done" {
             continue;
         }
-        let text = xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content);
+        let text = xuyu_engine::engine::chat_engine::prompt_text_for_message(
+            &r.content_type,
+            &r.content,
+            r.meta.as_deref(),
+        );
         if !text.trim().is_empty() {
             history_tokens += est_tokens(&text) + 4;
         }
@@ -554,7 +564,13 @@ pub fn context_usage_view(
         .iter()
         .rev()
         .take(TRIGGER_HISTORY)
-        .map(|r| xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content))
+        .map(|r| {
+            xuyu_engine::engine::chat_engine::prompt_text_for_message(
+                &r.content_type,
+                &r.content,
+                r.meta.as_deref(),
+            )
+        })
         .collect();
     let (lore_constant, lore_triggered) =
         build_lorebook_context_split(&lore_entries, &trigger_text);
@@ -759,8 +775,14 @@ fn prepare(
     // 压测 B7：先过 Token 硬上限（无 context_window 绑定时同样生效），
     // 下方 context_window 预算裁剪在此基础上再收紧。
     let rows = trim_history_to_token_budget(
-        list_chat_messages(conn, friend_id, epoch_take(conn, friend_id, history_limit), None, None)
-            .map_err(|e| format!("读取历史失败: {e}"))?,
+        list_chat_messages(
+            conn,
+            friend_id,
+            epoch_take(conn, friend_id, history_limit),
+            None,
+            None,
+        )
+        .map_err(|e| format!("读取历史失败: {e}"))?,
     );
     let mut history: Vec<Value> = rows
         .iter()
@@ -772,10 +794,10 @@ fn prepare(
             if r.role == "assistant" && r.status != "done" {
                 return false;
             }
-            !xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content).trim().is_empty()
+            !xuyu_engine::engine::chat_engine::prompt_text_for_message(&r.content_type, &r.content, r.meta.as_deref()).trim().is_empty()
         })
         .map(|r| {
-            json!({ "role": r.role, "content": xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content) })
+            json!({ "role": r.role, "content": xuyu_engine::engine::chat_engine::prompt_text_for_message(&r.content_type, &r.content, r.meta.as_deref()) })
         })
         .collect();
 
@@ -850,8 +872,10 @@ fn prepare(
     // M5 修复轮 P1-13：取最近几条作触发文本（rows 为倒序，旧实现 rev 后 take 取到的是最旧几条）；
     // 同口径净化 data URL。
     for row in rows.iter().take(TRIGGER_HISTORY) {
-        trigger_text.push_str(&xuyu_engine::engine::chat_engine::sanitize_prompt_text(
+        trigger_text.push_str(&xuyu_engine::engine::chat_engine::prompt_text_for_message(
+            &row.content_type,
             &row.content,
+            row.meta.as_deref(),
         ));
     }
     let lore_entries: Vec<LorebookEntryLite> = list_lorebook(conn, friend_id)
@@ -1023,7 +1047,9 @@ fn prepare(
     // 标题命中路由回取原文：问题命中摘要关键词时回查历史原文注入（细节靠原文）。
     let recalled_originals = if memory_inject {
         xuyu_engine::db::m9_ops::recall_originals_for_query(conn, friend_id, content)
-    } else { None };
+    } else {
+        None
+    };
     let params = SendParams {
         content: content.to_string(),
         friend_id: friend_id.to_string(),
@@ -1414,7 +1440,12 @@ pub fn chat_send(
     ) {
         Ok(p) => p,
         Err(e) => {
-            state.log_event("WARN", "chat", "send_blocked", &format!("friend={friend_id} error={e}"));
+            state.log_event(
+                "WARN",
+                "chat",
+                "send_blocked",
+                &format!("friend={friend_id} error={e}"),
+            );
             release_slot(state.inner(), &friend_id);
             return Err(e);
         }
@@ -1501,7 +1532,12 @@ pub fn chat_retry(
     let (user_message_id, content, quote, quote_id, quote_author) = match retry_target {
         Ok(v) => v,
         Err(e) => {
-            state.log_event("WARN", "chat", "send_blocked", &format!("friend={friend_id} error={e}"));
+            state.log_event(
+                "WARN",
+                "chat",
+                "send_blocked",
+                &format!("friend={friend_id} error={e}"),
+            );
             release_slot(state.inner(), &friend_id);
             return Err(e);
         }
@@ -1519,7 +1555,12 @@ pub fn chat_retry(
     ) {
         Ok(p) => p,
         Err(e) => {
-            state.log_event("WARN", "chat", "send_blocked", &format!("friend={friend_id} error={e}"));
+            state.log_event(
+                "WARN",
+                "chat",
+                "send_blocked",
+                &format!("friend={friend_id} error={e}"),
+            );
             release_slot(state.inner(), &friend_id);
             return Err(e);
         }
@@ -2013,7 +2054,12 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
             let detail = error_detail.as_deref().unwrap_or("");
             let http_status = detail
                 .split(|c: char| !c.is_ascii_digit())
-                .find(|t| t.len() == 3 && t.parse::<u16>().map(|n| (400..=599).contains(&n)).unwrap_or(false))
+                .find(|t| {
+                    t.len() == 3
+                        && t.parse::<u16>()
+                            .map(|n| (400..=599).contains(&n))
+                            .unwrap_or(false)
+                })
                 .unwrap_or("none");
             let _ = crate::state::append_log(
                 &log_dir,
@@ -2244,11 +2290,23 @@ mod tests {
         db.migrate(dir.path()).unwrap();
         let conn = db.conn();
         let plain = super::parse_persona("{}");
-        assert_eq!(super::history_message_limit(conn, &plain), 30, "默认 15 轮×2");
+        assert_eq!(
+            super::history_message_limit(conn, &plain),
+            30,
+            "默认 15 轮×2"
+        );
         xuyu_engine::db::ops::set_setting(conn, "chat.recent_rounds", "10", 1).unwrap();
-        assert_eq!(super::history_message_limit(conn, &plain), 20, "全局 10 轮×2");
+        assert_eq!(
+            super::history_message_limit(conn, &plain),
+            20,
+            "全局 10 轮×2"
+        );
         xuyu_engine::db::ops::set_setting(conn, "chat.recent_rounds", "999", 1).unwrap();
-        assert_eq!(super::history_message_limit(conn, &plain), 200, "全局钳制 100 轮×2");
+        assert_eq!(
+            super::history_message_limit(conn, &plain),
+            200,
+            "全局钳制 100 轮×2"
+        );
         let friend = super::parse_persona(r#"{"sampling":{"carryTurns":5}}"#);
         assert_eq!(
             super::history_message_limit(conn, &friend),
@@ -2302,11 +2360,11 @@ mod tests {
         // 倒序 200 条 × 600 字：旧实现全量组装约 12 万 Token。
         let rows: Vec<_> = (0..200).rev().map(|i| row(i, 600)).collect();
         let kept = super::trim_history_to_token_budget(rows);
-        let total: i64 = kept
-            .iter()
-            .map(|r| super::est_tokens(&r.content) + 4)
-            .sum();
-        assert!(total <= super::HISTORY_TOKEN_BUDGET, "历史 {total} 超硬上限");
+        let total: i64 = kept.iter().map(|r| super::est_tokens(&r.content) + 4).sum();
+        assert!(
+            total <= super::HISTORY_TOKEN_BUDGET,
+            "历史 {total} 超硬上限"
+        );
         assert_eq!(kept[0].id, "m199", "保留最近一条");
         assert!(kept.len() < 20, "长历史应被截断: {}", kept.len());
         // 典型短历史不受影响。

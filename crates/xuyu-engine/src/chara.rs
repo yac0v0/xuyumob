@@ -102,16 +102,9 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let constant = e
-                .get("constant")
-                .and_then(Value::as_bool)
-                .unwrap_or_else(|| {
-                    e.get("extensions")
-                        .and_then(|x| x.get("position"))
-                        .and_then(Value::as_str)
-                        .map(|p| p == "constant")
-                        .unwrap_or(false)
-                });
+            // 默认世界书全部注入（用户定版）：角色卡导入条目一律常驻，
+            // 触发词保留，用户可在编辑页逐条关常驻。
+            let constant = true;
             out.push(WorldbookEntry {
                 title: e
                     .get("name")

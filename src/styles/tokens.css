@@ -112,8 +112,9 @@
      --glass-search=surface-2（搜索现底色）、--bubble-other 现值不动。
      --glass-cover：动态封面无图时的底（social .moments-cover__bg 消费，
      1.0.26 子任务C接线；此前只有 shell ::after 渐变消费且已被 social
-     content:none 杀掉，等于死变量）。默认 var(--surface-2)=现封面底，
-     无插件零变化；玻璃包改蓝灰渐变，免白 .62 的 surface-2 刷成白块。 */
+     content:none 杀掉，等于死变量）。默认 var(--cover-grad) 蓝灰渐变
+     （定版 Demo 210 渐变封面）；旧默认 surface-2 是 210px 浅灰空白块，
+     真机切动态页像没加载出来（2027-01-01 视频）。玻璃包仍可覆盖。 */
   --glass: var(--surface);
   --glass-strong: var(--surface);
   --glass-border: var(--line);
@@ -121,7 +122,7 @@
   --glass-search: var(--surface-2);
   --glass-search-border: transparent;
   --glass-shadow: 0 2px 14px rgba(28, 30, 33, 0.05); /* 输入胶囊现柔影 */
-  --glass-cover: var(--surface-2);
+  --glass-cover: var(--cover-grad);
   --bubble-blur: 0px; /* AI 气泡模糊：默认 0（不逐气泡开 backdrop），玻璃包设如 12px */
   /* —— 1.0.24 真液态玻璃扩展（主题包可覆盖，--glass- 前缀白名单已覆盖，
      --bg-ambient 走 plugin.rs 精确名单）：默认值=现视觉零变化。
@@ -337,7 +338,8 @@
   /* --glass/--glass-strong 默认 var(--surface) 随深色 surface 自动跟随，此处不覆盖 */
   --glass-hint-bg: #3a2d10;
   --glass-hint-ink: #e8c47a;
-  --glass-cover: var(--surface-2);
+  --cover-grad: linear-gradient(150deg, #4a5a6d, #36434f 55%, #27313b);
+  --glass-cover: var(--cover-grad);
   --mask: rgba(0, 0, 0, 0.55);
   --ok-soft: rgba(46, 158, 91, 0.16);
   --idle-soft: rgba(107, 114, 123, 0.22);
@@ -373,7 +375,8 @@
   --danger-ink: #10151c; /* 深色 danger 底白字仅 2.91:1，改深字 6.30:1（批次B#11） */
     --glass-hint-bg: #3a2d10;
     --glass-hint-ink: #e8c47a;
-    --glass-cover: var(--surface-2);
+    --cover-grad: linear-gradient(150deg, #4a5a6d, #36434f 55%, #27313b);
+    --glass-cover: var(--cover-grad);
     --mask: rgba(0, 0, 0, 0.55);
     --ok-soft: rgba(46, 158, 91, 0.16);
     --idle-soft: rgba(107, 114, 123, 0.22);

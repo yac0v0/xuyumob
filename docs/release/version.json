@@ -1,8 +1,8 @@
 {
-  "version": "1.0.43",
-  "versionCode": 1000053,
-  "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.36/xuyu-1.0.36-arm64.apk",
-  "sha256": "81eddf391d0c3c28d4544a5fcf4ed859923e57d138c6cee5e094d700827e053e",
+  "version": "1.0.44",
+  "versionCode": 1000054,
+  "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.44/xuyu-1.0.44-arm64.apk",
+  "sha256": "",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.43：气泡底本条消耗改输入+输出总计/上下文占用用 API 真实输入校准/Token K 改 1000 进制。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.44：等待气泡不消失/表情与表情包模型可读+点击详情+消息页显示一致/提示词包按钮不折行/世界书默认全部常驻注入/思考档位按钮跟模型默认/开关审计/切页标题残影与位置统一/动态封面渐变/我的页去重复标题。"
 }

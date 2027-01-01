@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
-import { plainTextPreview, renderRich, retryHintText } from "./chat-format";
+import { plainTextPreview, renderRich, renderTextWithStickers, retryHintText } from "./chat-format";
 
 function textOf(nodes: ReturnType<typeof renderRich>): string {
   const { container } = render(<div>{nodes}</div>);
@@ -60,5 +60,17 @@ describe("retryHintText 重试提示", () => {
     expect(
       retryHintText({ attempt: 2, maxAttempts: 3, delayMs: 30_000, reason: "服务繁忙" }),
     ).toContain("30 秒后自动重试（第 2/3 次）");
+  });
+});
+
+describe("renderTextWithStickers 消息页预览与聊天气泡同映射", () => {
+  it("包内表情字符渲染为 GIF img，不留系统字符", () => {
+    const { container } = render(<div>{renderTextWithStickers("[表情] 😀 嘿嘿", "conv-f1")}</div>);
+    const img = container.querySelector("img.msg-sticker-inline");
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute("alt")).toBe("😀");
+    expect(container.textContent).toContain("[表情]");
+    expect(container.textContent).toContain("嘿嘿");
+    expect(container.textContent).not.toContain("😀");
   });
 });

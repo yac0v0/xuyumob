@@ -298,7 +298,9 @@ describe("移动壳骨架（M0）", () => {
       fireEvent.click(screen.getByTestId(`secondary-header-${route.pageId}`).querySelector('[data-testid="back-button"]')!);
       await waitFor(() => expect(screen.getByTestId("tabbar")).toBeInTheDocument());
       await waitFor(() => expect(screen.queryByTestId("page-push-exiting")).not.toBeInTheDocument());
-      expect(screen.getByRole("heading", { level: 1, name: "我的" })).toBeInTheDocument();
+      // 我的页无大标题（与资料卡昵称重复已删）：回 Tab 后资料卡在场即可
+      expect(screen.queryByRole("heading", { level: 1, name: "我的" })).not.toBeInTheDocument();
+      expect(screen.getByTestId("me-profile")).toBeInTheDocument();
       // 重置场景（避免实际 history.back 异步影响下一个断言）
       fireEvent.click(screen.getByTestId("tab-me"));
     }

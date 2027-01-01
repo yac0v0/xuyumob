@@ -409,7 +409,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     }
     setBindBusy(true); setBindError(null);
     try {
-      const next: ModelBinding = { providerId: bindProviderId, model, contextWindow: bindWindow, thinkingEffort: binding?.thinkingEffort ?? "none" };
+      const next: ModelBinding = { providerId: bindProviderId, model, contextWindow: bindWindow, thinkingEffort: binding?.thinkingEffort ?? "high" };
       await api.friendBindModel(friendId, JSON.stringify(next));
       setBinding(next); setBoundModel(model); setBindOpen(false);
       setEditToast("模型已更换");
@@ -424,7 +424,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         providerId: pendingBinding.providerId,
         model: pendingBinding.model,
         contextWindow: pendingBinding.contextWindow,
-        thinkingEffort: "none",
+        thinkingEffort: "high",
       }));
       setBoundModel(pendingBinding.model);
     } catch {
@@ -1090,7 +1090,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     <button
                       type="button"
                       className="worldbook-add"
-                      onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: false }])}
+                      onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: true }])}
                       data-testid="p07-wb-add"
                     >
                       <Icon name="plus" size={16} /> 添加条目
@@ -1158,7 +1158,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                   <button
                     type="button"
                     className="worldbook-add worldbook-add--block"
-                    onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: false }])}
+                    onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: true }])}
                     data-testid="p07-wb-add"
                   >
                     <Icon name="plus" size={16} /> 添加条目

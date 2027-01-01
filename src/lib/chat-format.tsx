@@ -32,8 +32,9 @@ export function fmtTime(ms: number): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
 }
 
-/** 表情包内联：文本中的包内表情字符映射为 GIF（20px 行内小尺寸，随行基线，不撑行高）。 */
-function renderTextWithStickers(text: string, keyPrefix: string): ReactNode[] {
+/** 表情包内联：文本中的包内表情字符映射为 GIF（1em 行内尺寸，随行基线，不撑行高）。
+ * 聊天气泡与消息页预览共用同一映射，避免外面系统字符、里面 GIF 两副样子。 */
+export function renderTextWithStickers(text: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
   let buf = "";
   let n = 0;

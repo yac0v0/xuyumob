@@ -365,7 +365,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       const binding = pendingBinding();
       if (binding && result.friendIds.length === 1) {
         try {
-          await api.friendBindModel(result.friendIds[0], JSON.stringify({ ...binding, thinkingEffort: "none" }));
+          await api.friendBindModel(result.friendIds[0], JSON.stringify({ ...binding, thinkingEffort: "high" }));
         } catch (e) {
           logWarn("import", "bind_after_deepseek_failed", { error: String(e) });
         }
@@ -431,7 +431,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       const binding = pendingBinding();
       if (binding) {
         try {
-          await api.friendBindModel(saved.full.id, JSON.stringify({ ...binding, thinkingEffort: "none" }));
+          await api.friendBindModel(saved.full.id, JSON.stringify({ ...binding, thinkingEffort: "high" }));
         } catch (e) {
           logWarn("import", "bind_after_import_failed", { error: String(e) });
         }
@@ -768,7 +768,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               <label className="switch-row" data-testid="p08-split-lorebook">
                 <span>拆到世界书降低常驻
                   <small>{splitLorebook
-                    ? "开：家世/关系等进世界书，关键词触发才注入，每轮更省 Token"
+                    ? "开：家世/关系等进世界书，默认全部常驻注入，可在编辑页逐条关"
                     : "关：全部并回人设，每轮常驻注入，人设更完整但更耗 Token"}</small>
                 </span>
                 <input type="checkbox" checked={splitLorebook}

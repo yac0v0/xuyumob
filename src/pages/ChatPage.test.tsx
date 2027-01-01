@@ -626,8 +626,10 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     vi.stubGlobal("fetch", fetchMock);
     fireEvent.click(builtin.querySelector("button") as HTMLElement);
     await waitFor(() => expect(pluginApiMock.sendEmoji).toHaveBeenCalled());
-    const [, dataUrl] = pluginApiMock.sendEmoji.mock.calls.at(-1) as [string, string];
+    const [, dataUrl, label] = pluginApiMock.sendEmoji.mock.calls.at(-1) as [string, string, string];
     expect(dataUrl.startsWith("data:image/gif")).toBe(true);
+    // 语义标签随表情落库，模型下一轮读「[表情：😀 嘿嘿]」而非 base64/泛占位
+    expect(label).toBe("😀 嘿嘿");
     expect((screen.getByTestId("chat-input") as HTMLTextAreaElement).value).toBe("");
     vi.unstubAllGlobals();
   });
@@ -932,6 +934,8 @@ describe("附件气泡专用渲染（voice/image/file/location）", () => {
         meta: JSON.stringify({ attach: { kind: "file", name: "报告.pdf", size: 204800 } }) }),
       row({ id: "l1", content: "[位置] 西湖断桥", rowId: 4,
         meta: JSON.stringify({ attach: { kind: "location", name: "西湖断桥" } }) }),
+      row({ id: "e1", content: "data:image/gif;base64,AAAA", contentType: "emoji", rowId: 5,
+        meta: JSON.stringify({ emojiLabel: "😀 嘿嘿" }) }),
     ]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     const voice = await screen.findByTestId("voice-v1");
@@ -941,6 +945,11 @@ describe("附件气泡专用渲染（voice/image/file/location）", () => {
     expect(screen.getByTestId("file-f1x").textContent).toContain("报告.pdf");
     expect(screen.getByTestId("file-f1x").textContent).toContain("200 KB");
     expect(screen.getByTestId("location-l1").textContent).toContain("西湖断桥");
+    // 表情包点按查看详情（大图+标签），长按菜单口径不变
+    fireEvent.click(screen.getByTestId("emoji-e1"));
+    const viewer = await screen.findByTestId("emoji-viewer-e1");
+    expect(viewer.querySelector("img.emoji-viewer__img")).toBeTruthy();
+    expect(viewer.textContent).toContain("😀 嘿嘿");
     // data URL 不上屏
     expect(document.body.textContent).not.toContain("base64");
   });
@@ -1086,11 +1095,14 @@ describe("实机修复：真流式/思考折叠/占用实时/空段孤儿/发送
     expect(toggle.textContent).toContain("模型思考");
     expect(toggle.textContent).not.toContain("先想想");
     expect(screen.getByTestId("chat-wait-seconds").textContent).toContain("等待");
+    // 思考到达后等待气泡不消失（实机：typing 气泡先有、思考行出后没了）
+    expect(screen.getByTestId("stream-waiting-bubble")).toBeTruthy();
     fireEvent.click(toggle.querySelector("button")!);
     expect(screen.getByTestId("stream-thinking-toggle").textContent).toContain("先想想再想想");
     // 正文两片真流式拼接，不被去重吞
     act(() => { stream(ev({ content: "你" })); stream(ev({ content: "好呀" })); });
     await waitFor(() => expect(screen.getByTestId("stream-bubble").textContent).toContain("你好呀"));
+    expect(screen.queryByTestId("stream-waiting-bubble")).toBeNull(); // 正文到，等待气泡让位
     // 流式 usage 到达：左数=本轮真实输入底+已输出（组装占用实时涨）、右总极限
     act(() => { stream(ev({ usage: { prompt_tokens: 1234, completion_tokens: 56, total_tokens: 1290 } })); });
     await waitFor(() => expect(screen.getByTestId("chat-ctxbar-current").textContent).toContain("1.3K"));
@@ -1133,7 +1145,7 @@ describe("实机修复：真流式/思考折叠/占用实时/空段孤儿/发送
     expect(await screen.findByTestId("chat-avatar-guide")).toBeTruthy();
     const entry = await screen.findByTestId("chat-thinking-entry");
     expect(entry.querySelector(".chat-topbar__model-name")?.textContent).toContain("deepseek");
-    expect(entry.querySelector(".chat-topbar__tier")?.textContent).toContain("思考关闭");
+    expect(entry.querySelector(".chat-topbar__tier")?.textContent).toContain("思考高");
   });
 });
 

@@ -470,6 +470,7 @@ const MessageBubble = memo(function MessageBubble({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const releaseVoice = useRef<(() => void) | null>(null);
   const [imageOpen, setImageOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
   useEffect(() => () => {
     audioRef.current?.pause(); audioRef.current = null;
@@ -494,6 +495,14 @@ const MessageBubble = memo(function MessageBubble({
   const pressStart = useRef<{ x: number; y: number } | null>(null);
   const clearPress = () => { if (pressTimer.current) clearTimeout(pressTimer.current); pressTimer.current = null; };
   // 拍一拍恢复（1.0.19）：双击守卫在父级共享（跨气泡同头像也算双击）
+
+  const emojiLabel = (() => {
+    if (row.contentType !== "emoji" || !row.meta) return "";
+    try {
+      const v = JSON.parse(row.meta) as { emojiLabel?: unknown };
+      return typeof v.emojiLabel === "string" ? v.emojiLabel : "";
+    } catch { return ""; }
+  })();
 
   // 引用块内嵌气泡（Demo .bub .quoted）；表情消息无气泡底，引用块置于其上
   const quoteEl = quoteView?.kind === "tombstone" ? (
@@ -600,12 +609,24 @@ const MessageBubble = memo(function MessageBubble({
           </div>
         ) : null}
         {row.contentType === "emoji" ? (
-          <div
-            className={`msg-bubble msg-bubble--emoji ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
-            data-testid={`emoji-${row.id}`}
-          >
-            <img src={row.content} alt="[表情]" loading="lazy" decoding="async" onError={hideBrokenImg} />
-          </div>
+          <>
+            <button
+              type="button"
+              className={`msg-bubble msg-bubble--emoji ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
+              data-testid={`emoji-${row.id}`}
+              aria-label={`表情${emojiLabel ? ` ${emojiLabel}` : ""}，点按查看详情`}
+              onClick={() => { if (Date.now() < pressFiredUntil.current) return; setEmojiOpen(true); }}
+            >
+              <img src={row.content} alt="[表情]" loading="lazy" decoding="async" onError={hideBrokenImg} />
+            </button>
+            {emojiOpen ? (
+              <Sheet title={<>表情详情</>} testId={`emoji-viewer-${row.id}`} onClose={() => setEmojiOpen(false)}>
+                <img src={row.content} alt={emojiLabel || "表情包大图"} className="emoji-viewer__img" onError={hideBrokenImg} />
+                <p className="emoji-viewer__name">{emojiLabel || "表情包"}</p>
+                <p className="sheet__hint">{mine ? "我" : friendName} · {fmtTime(row.createdAt)}</p>
+              </Sheet>
+            ) : null}
+          </>
         ) : row.contentType === "voice" || bubble.attach?.kind === "voice" ? (
           <>
             {quoteEl}
@@ -1772,14 +1793,15 @@ export function ChatPage({
   };
 
   /** 表情包发送（内置包 + 插件包共用）：走现有 message_send_emoji，
-   *  落库 contentType="emoji"，不经文本发送链路、不占 Token。 */
-  const sendEmojiMessage = async (getDataUrl: () => Promise<string>) => {
+   *  落库 contentType="emoji" 并带语义标签（模型下一轮读「[表情：…]」，
+   *  不发 base64）；不经文本发送链路、不占 Token。 */
+  const sendEmojiMessage = async (getDataUrl: () => Promise<string>, label: string) => {
     if (busy) { showToast("正在生成，先停止再发表情包"); return; }
     if (!lockAction("send-emoji")) return;
     if (restSendBlocked()) return;
     try {
       const dataUrl = await getDataUrl();
-      await pluginApi.sendEmoji(friendId, dataUrl);
+      await pluginApi.sendEmoji(friendId, dataUrl, label);
       await load();
       scrollToBottom(true);
     } catch (e) { showToast(String(e)); }
@@ -2580,6 +2602,16 @@ export function ChatPage({
                       </div>
                     ));
                   })()
+                : busy ? (
+                    // 思考已到、正文未到：保留等待气泡（实机视频：思考行一出
+                    // typing 气泡消失、只剩一行字等数秒，像回复没了）。
+                    // 等待秒数已在思考行显示，气泡只留三点不重复。
+                    <span className="typing" data-testid="stream-waiting-bubble" aria-label="正在输入">
+                      <span className="typing__dot" />
+                      <span className="typing__dot" />
+                      <span className="typing__dot" />
+                    </span>
+                  )
                 : null}
             </div>
           </div>
@@ -2890,7 +2922,7 @@ export function ChatPage({
                       <button type="button" key={st.char} className="chat-emoji-pack__item pressable"
                         aria-label={`发送表情 ${st.name.replace(/\.(gif|webp)$/, "")}`}
                         data-testid={`builtin-sticker-${st.char}`}
-                        onClick={() => void sendEmojiMessage(() => stickerDataUrl(st))}>
+                        onClick={() => void sendEmojiMessage(() => stickerDataUrl(st), `${st.char} ${st.name.replace(/\.(gif|webp)$/, "")}`)}>
                         <img src={st.url} alt="" width={40} height={40} loading="lazy" decoding="async" onError={hideBrokenImg} />
                       </button>
                     ))}
@@ -2903,7 +2935,7 @@ export function ChatPage({
                     {pack.items.map(([name, dataUrl]) => (
                       <button type="button" key={name} className="chat-emoji-pack__item pressable"
                         aria-label={`发送表情 ${name}`}
-                        onClick={() => void sendEmojiMessage(async () => dataUrl)}>
+                        onClick={() => void sendEmojiMessage(async () => dataUrl, `${pack.packName}·${name.replace(/\.(gif|webp|png|jpe?g)$/i, "")}`)}>
                         <img src={dataUrl} alt={name} onError={hideBrokenImg} />
                       </button>
                     ))}

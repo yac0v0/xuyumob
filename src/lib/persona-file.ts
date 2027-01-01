@@ -579,11 +579,10 @@ function addLorebookEntry(
     const kw = title.replace(/[（(].*?[）)]/g, "").trim();
     if (kw) kws = [kw];
   }
-  // 无关键词又非常驻声明：常驻注入才不至成为永不触发的死条目，但每轮耗 Token，明示。
-  const isConstant = constant || kws.length === 0;
-  if (isConstant && !constant) {
-    warnings.push(`世界书条目「${title || "未命名"}」无关键词，将常驻注入（每轮耗 Token），可在编辑页补触发词。`);
-  }
+  // 默认世界书全部注入（用户定版）：导入条目一律常驻，触发词保留，
+  // 用户可在编辑页逐条关常驻改回关键词触发。
+  const isConstant = true;
+  void constant;
   lorebook.push({
     id: null,
     title: title || "未命名条目",

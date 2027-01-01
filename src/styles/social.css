@@ -4872,3 +4872,43 @@ button.msg-bubble--image { border: none; padding: 0; cursor: zoom-in; font: inhe
   font-size: 13px;
   line-height: 1.5;
 }
+
+/* ===== 四 Tab 标题位置统一 + 顶部空白（2027-01-01 真机视频）=====
+   根因：social 上文 .page-header 通用 padding-left/right=max(page-x,safe)
+   与 __row 的 glass-bar-pad-x(=page-x) 叠加，通讯录/动态/我的标题左缘
+   =2×page-x（真机量得约 38px），消息页有专属覆盖归零后 =16px，
+   切 Tab 标题左右跳、右上图标也跟着跳。统一口径：四 Tab 页头容器
+   不再叠 padding，标题行左右恒 16px（消息页定版边距，横屏让安全区），
+   标题与右上图标四页同位。二级页不在 .tab-panel 内，不受影响。 */
+.app-shell .tab-panel .page-scroll > .page-header {
+  padding-left: 0;
+  padding-right: 0;
+}
+.app-shell .tab-panel .page-scroll .page-header__row {
+  padding-left: max(16px, var(--safe-left));
+  padding-right: max(16px, var(--safe-right));
+}
+/* 通讯录首个分组标题不再吃 sp-5(20) 上距：页头下直接接内容，
+   与消息页搜索框、动态封面的贴顶节奏一致；后续分组保留 20 分隔。 */
+.app-shell .tab-panel .contact-group:first-of-type .contact-group__title {
+  padding-top: var(--sp-2);
+}
+/* 我的页无大标题（与资料卡昵称重复）：顶栏只剩安全区 sticky 遮罩，
+   滚动时内容不钻状态栏；插件槽有入口时才撑出触控高。 */
+.me-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  height: var(--safe-top);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0 max(16px, var(--safe-right)) 0 max(16px, var(--safe-left));
+  background: var(--glass-topbar);
+}
+.me-topbar:has(button) {
+  height: calc(var(--safe-top) + var(--touch-min));
+}
+.app-shell .tab-panel .me-scroll .profile-card {
+  margin-top: var(--sp-3);
+}

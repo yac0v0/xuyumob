@@ -87,22 +87,36 @@ fn request_body(request: &ChatRequest, stream: bool) -> Value {
     body
 }
 
-/// 思考参数兼容（中转无 reasoning 字段多半是请求没带思考参数）：
-/// 用户选了档位才带（默认关不烧钱）；按模型族用各家 OpenAI 兼容口径，
-/// 未知模型用通用 reasoning_effort。中转不认参数时 400 降级会剥掉重试，
-/// 前端明示「该模型未返回思考」，不假装有思考。
+/// 思考参数兼容：未设置跟模型默认走高档（按钮如实显示高）；
+/// 显式关闭必须真发禁用参数——此前不带参数，模型照样默认思考，
+/// 按钮显示关闭与功能实际不一致（用户审计定版）。
+/// 按模型族用各家 OpenAI 兼容口径，未知模型用通用 reasoning_effort。
+/// 中转不认参数时 400 降级会剥掉重试，前端明示「该模型未返回思考」。
 fn apply_thinking_params(body: &mut Value, model: &str, effort_raw: Option<&str>) {
     let m = model.to_lowercase();
     let effort = match effort_raw {
-        Some(e @ ("low" | "high" | "max")) => e,
-        _ => "none",
+        Some(e @ ("none" | "low" | "max")) => e,
+        _ => "high", // 未设置/非法/显式 high 均为模型默认高档
     };
     if m.contains("deepseek") {
         body["reasoning_effort"] = json!(effort);
         return;
     }
     if effort == "none" {
-        return; // 默认关：不带参数，避免未知参数被中转拒
+        // 显式关闭：按族发禁用参数，不再靠不带参数假装关。
+        if m.contains("gemini") {
+            body["reasoning_effort"] = json!("none");
+            body["extra_body"] = json!({ "google": { "thinking_config": {
+                "thinking_budget": 0, "include_thoughts": false } } });
+        } else if m.contains("qwen") || m.contains("qwq") {
+            body["enable_thinking"] = json!(false);
+        } else if m.contains("glm") || m.contains("doubao") || m.contains("seed")
+            || m.contains("kimi") || m.contains("moonshot") || m.contains("claude") {
+            body["thinking"] = json!({ "type": "disabled" });
+        } else {
+            body["reasoning_effort"] = json!("none");
+        }
+        return;
     }
     let budget = match effort { "low" => 1024, "high" => 4096, _ => 16384 };
     if m.contains("gemini") {
@@ -965,12 +979,18 @@ mod tests {
         req.model = "deepseek-flash".to_string();
         req.reasoning_effort = Some("low".to_string());
         assert_eq!(request_body(&req, true)["reasoning_effort"], "low");
+        // 未设置跟模型默认高档（按钮显示高，功能一致）
         req.reasoning_effort = None;
-        assert_eq!(request_body(&req, true)["reasoning_effort"], "none");
-        // 默认关：非 DeepSeek 不带思考参数；用户选档后按族兼容带参
+        assert_eq!(request_body(&req, true)["reasoning_effort"], "high");
         req.model = "gpt-4o-mini".to_string();
         req.reasoning_effort = None;
-        assert!(request_body(&req, true).get("reasoning_effort").is_none());
+        assert_eq!(request_body(&req, true)["reasoning_effort"], "medium");
+        // 显式关闭真发禁用参数，不靠不带参数假装关
+        req.reasoning_effort = Some("none".to_string());
+        assert_eq!(request_body(&req, true)["reasoning_effort"], "none");
+        req.model = "qwen3-max".to_string();
+        assert_eq!(request_body(&req, true)["enable_thinking"], false);
+        req.model = "gpt-4o-mini".to_string();
         req.reasoning_effort = Some("max".to_string());
         assert_eq!(request_body(&req, true)["reasoning_effort"], "high");
     }

@@ -354,7 +354,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       providerId: pick.providerId,
       model: pick.model.trim(),
       contextWindow: pick.contextWindow.trim() ? Number(pick.contextWindow.trim()) : null,
-      thinkingEffort: binding?.thinkingEffort ?? "none",
+      thinkingEffort: binding?.thinkingEffort ?? "high",
     };
     setBindingSaving(true);
     try {

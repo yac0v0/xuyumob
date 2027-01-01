@@ -207,7 +207,7 @@ describe("parsePersonaFile 世界书", () => {
       keywords: ["老家", "故里"],
       content: "他生在临水小镇。",
       enabled: true,
-      constant: false,
+      constant: true,
     });
     expect(lorebook[1].title).toBe("旧伤");
     expect(warnings).toEqual([]);
@@ -223,17 +223,17 @@ describe("parsePersonaFile 世界书", () => {
       title: "秘密基地",
       keywords: ["基地", "树屋"],
       content: "村口老槐树上的树屋。",
-      constant: false,
+      constant: true,
     });
   });
 
-  it("无关键词条目以标题作触发词非常驻（不白烧 Token）", () => {
+  it("无关键词条目以标题作触发词，默认全部常驻注入", () => {
     const { lorebook, warnings } = parsePersonaFile(
       "名字：甲\n条目：口头禅\n他总说「慢慢来」。\n",
       "o.txt",
     );
     expect(lorebook[0].keywords).toEqual(["口头禅"]);
-    expect(lorebook[0].constant).toBe(false);
+    expect(lorebook[0].constant).toBe(true);
     expect(warnings.some((w) => w.includes("常驻"))).toBe(false);
   });
 
@@ -325,12 +325,12 @@ describe("导入段落自动识别扩别名（实机 docx）", () => {
     expect(draft.persona.fields.relation).toContain("自幼资助抚养");
     expect(draft.persona.fields.relation).toContain("我的角色");
     expect(draft.persona.fields.bottomLine).toContain("不接受背叛");
-    // 人际关系人物进世界书，标题作关键词非常驻
+    // 人际关系人物进世界书，标题作关键词，默认全部常驻注入
     expect(lorebook.map((e) => e.title)).toEqual(
       expect.arrayContaining(["劭父", "林妍", "时代定位", "空间定位"]),
     );
     expect(lorebook.find((e) => e.title === "劭父")?.keywords).toEqual(["劭父"]);
-    expect(lorebook.find((e) => e.title === "劭父")?.constant).toBe(false);
+    expect(lorebook.find((e) => e.title === "劭父")?.constant).toBe(true);
     expect(warnings.some((w) => w.includes("未识别段落"))).toBe(false);
     expect(warnings.some((w) => w.includes("重复出现"))).toBe(false);
   });

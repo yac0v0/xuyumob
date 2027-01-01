@@ -286,6 +286,7 @@ pub fn message_send_emoji(
     state: State<'_, AppState>,
     friend_id: String,
     data_url: String,
+    label: Option<String>,
 ) -> Result<String, String> {
     let ok_mime = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,"]
         .iter()
@@ -301,9 +302,13 @@ pub fn message_send_emoji(
     let conv = xuyu_engine::db::chat_ops::ensure_conversation(conn, &friend_id).map_err(|e| e.to_string())?;
     let id = xuyu_engine::time::new_id();
     let now = xuyu_engine::time::now_ms();
-    xuyu_engine::db::chat_ops::insert_raw_message(conn, &id, &friend_id, &conv, "user", "emoji", &data_url, now)
+    // 语义标签落 meta：历史组装时模型读「[表情：😂 笑哭了]」，不发 base64。
+    let label = label.map(|l| xuyu_engine::engine::chat_engine::clean_emoji_label(&l)).unwrap_or_default();
+    let meta = if label.is_empty() { "{}".to_string() } else { serde_json::json!({ "emojiLabel": label }).to_string() };
+    xuyu_engine::db::chat_ops::insert_raw_message_with_meta(conn, &id, &friend_id, &conv, "user", "emoji", &data_url, &meta, now)
         .map_err(|e| e.to_string())?;
-    xuyu_engine::db::social_ops::conversation_touch(conn, &friend_id, "user", "[表情]", "done", now, false)
+    let preview = if label.is_empty() { "[表情]".to_string() } else { format!("[表情] {label}") };
+    xuyu_engine::db::social_ops::conversation_touch(conn, &friend_id, "user", &preview, "done", now, false)
         .map_err(|e| format!("表情已保存，但会话摘要更新失败: {e}"))?;
     Ok(id)
 }

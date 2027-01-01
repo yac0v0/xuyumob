@@ -223,7 +223,7 @@ describe("P08 创建内含绑定选择（布局屏2）", () => {
     await waitFor(() => expect(mocks.friendBindModel).toHaveBeenCalledTimes(1));
     const [friendId, bindingJson] = mocks.friendBindModel.mock.calls[0];
     expect(friendId).toBe("f-new");
-    expect(JSON.parse(bindingJson)).toMatchObject({ providerId: "p1", model: "m1", thinkingEffort: "none" });
+    expect(JSON.parse(bindingJson)).toMatchObject({ providerId: "p1", model: "m1", thinkingEffort: "high" });
   });
 
   it("不选绑定时保存不调绑定（无全局默认模型）", async () => {

@@ -108,9 +108,9 @@ img {
 }
 
 .tab-panel[aria-hidden="true"] {
-  visibility: hidden;
-  position: absolute;
-  inset: 0;
+  /* display:none 而非 visibility:hidden：后者在 Android WebView 留合成层，
+     切 Tab 时上一页标题残影与新页重叠串页（真机视频）。DOM 保留，滚动位置仍在。 */
+  display: none;
 }
 
 /* 二级页在场时 Tab 面板彻底不渲染（display:none 而非 visibility:hidden）：

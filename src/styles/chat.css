@@ -382,6 +382,14 @@
   display: block;
 }
 
+button.msg-bubble--emoji { border: none; cursor: zoom-in; font: inherit; }
+.emoji-viewer__img {
+  display: block; width: min(240px, 70vw); height: auto; margin: 8px auto;
+  border-radius: var(--r-md, 12px); image-rendering: auto;
+}
+.emoji-viewer__name { margin: 8px 0 4px; text-align: center; font-weight: 600; overflow-wrap: anywhere; }
+.emoji-viewer__name + .sheet__hint { text-align: center; }
+
 /* 气泡内引用块（Demo .bub .quoted）：13 字、圆角 8、padding 6/9、≤2 行截断，点按跳原消息 */
 .chat-page .msg-quote {
   display: block;
@@ -1525,8 +1533,11 @@
 
 .chat-setting-links .ghost-button {
   min-height: 44px;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
+/* 高级区单列：提示词包按钮整行不换行（此前半宽挤出「个）」第二行） */
+.accordion .chat-setting-links { grid-template-columns: 1fr; }
+.accordion > .ghost-button { white-space: nowrap; }
 
 .chat-search-row {
   display: flex;

@@ -29,6 +29,7 @@ import { Avatar, LongPressable } from "../components/Avatar";
 import { MomentPreview } from "../components/MomentPreview";
 import { PageSkeleton, type PageSkeletonVariant } from "../components/PageSkeleton";
 import { highlightParts } from "../lib/search-highlight";
+import { renderTextWithStickers } from "../lib/chat-format";
 
 /** 批次C-30：搜索命中高亮（<mark> 分段渲染，不拼 HTML） */
 function Highlight({ text, query }: { text: string; query: string }) {
@@ -630,7 +631,7 @@ function MessagesTab() {
                         <span className="conversation-row__bottom">
                           <span className="conversation-row__preview">
                             {c.draft ? <em className="draft-flag">[草稿]</em> : null}
-                            <span className={c.lastStatus === "failed" ? "preview-failed" : ""}>{previewOf(c)}</span>
+                            <span className={c.lastStatus === "failed" ? "preview-failed" : ""}>{renderTextWithStickers(previewOf(c), `conv-${c.friendId}`)}</span>
                           </span>
                           {c.muted && c.unread > 0 ? (
                             <span className="unread-badge unread-badge--muted" data-testid={`unread-dot-${c.friendId}`} role="img" aria-label={`${c.unread} 条未读（免打扰）`}>
@@ -1847,8 +1848,13 @@ function MeTab() {
 
   return (
     <>
-            <div className="page-scroll" data-testid="scroll-me" data-scroll-key="me">
-        <PageHeader title="我的" testId="header-me" right={<PluginSlot id="topbar.slot" />} />
+            <div className="page-scroll me-scroll" data-testid="scroll-me" data-scroll-key="me">
+        {/* 无「我的」大标题：下方资料卡昵称即页首，再压一行标题与昵称
+            重复且多一截顶部空白（2027-01-01 真机视频）。顶栏只留安全区
+            sticky 遮罩 + 插件槽（有插件入口时才撑高，见 social .me-topbar）。 */}
+        <div className="me-topbar" data-testid="header-me">
+          <PluginSlot id="topbar.slot" />
+        </div>
         {!profile && !stats && !statsError ? (
           <TabSkeleton tab="me" />
         ) : (

@@ -127,10 +127,26 @@ pub fn insert_raw_message(
     content: &str,
     created_at: i64,
 ) -> Result<()> {
+    insert_raw_message_with_meta(conn, id, friend_id, conversation_id, role, content_type, content, "{}", created_at)
+}
+
+/// 同 insert_raw_message，另带 meta JSON（表情语义标签 emojiLabel 等）。
+#[allow(clippy::too_many_arguments)]
+pub fn insert_raw_message_with_meta(
+    conn: &Connection,
+    id: &str,
+    friend_id: &str,
+    conversation_id: &str,
+    role: &str,
+    content_type: &str,
+    content: &str,
+    meta: &str,
+    created_at: i64,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO messages (id, friend_id, conversation_id, role, content, content_type, status, meta, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'done', '{}', ?7, ?7)",
-        params![id, friend_id, conversation_id, role, content, content_type, created_at],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'done', ?7, ?8, ?8)",
+        params![id, friend_id, conversation_id, role, content, content_type, meta, created_at],
     )?;
     Ok(())
 }

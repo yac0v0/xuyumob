@@ -165,7 +165,7 @@ export function hydrateLorebook(raw: Array<Partial<LorebookInput> & { isConstant
     keywords: e.keywords ?? [],
     content: e.content ?? "",
     enabled: e.enabled ?? true,
-    constant: e.constant ?? e.isConstant ?? false,
+    constant: e.constant ?? e.isConstant ?? true, // 默认全部注入：缺字段按常驻，用户手动关才关
   }));
 }
 
@@ -312,7 +312,7 @@ function hydrateBinding(raw: string | null): ModelBinding | null {
   const v = safeParse<Record<string, unknown>>(raw, {});
   if (!v || typeof v !== "object" || !("providerId" in v) && !("provider_id" in v)) {
     // M0 遗留裸 provider id 容错
-    if (trimmed && !trimmed.startsWith("{")) return { providerId: trimmed, model: null, contextWindow: null, thinkingEffort: "none" };
+    if (trimmed && !trimmed.startsWith("{")) return { providerId: trimmed, model: null, contextWindow: null, thinkingEffort: "high" };
     return null;
   }
   const pidRaw = v.providerId ?? v.provider_id;
@@ -325,9 +325,9 @@ function hydrateBinding(raw: string | null): ModelBinding | null {
     model: v.model == null ? null : String(v.model),
     // 非法窗口值（NaN/≤0）归一为未知，不让 NaN 污染占用条与预算比较
     contextWindow: windowNum != null && Number.isFinite(windowNum) && windowNum > 0 ? windowNum : null,
-    thinkingEffort: (["low", "high", "max"].includes(String(v.thinkingEffort ?? v.thinking_effort))
+    thinkingEffort: (["none", "low", "max"].includes(String(v.thinkingEffort ?? v.thinking_effort))
       ? String(v.thinkingEffort ?? v.thinking_effort)
-      : "none") as ModelBinding["thinkingEffort"],
+      : "high") as ModelBinding["thinkingEffort"], // 未设置跟模型默认高档
   };
 }
 
@@ -785,7 +785,7 @@ export const chatApi = {
       friendId,
       bound: view.bound,
       model: view.model,
-      thinkingEffort: view.thinkingEffort ?? "none",
+      thinkingEffort: view.thinkingEffort ?? "high",
       promptPackTokens: view.promptPackTokens,
       contextWindow: view.contextWindow,
       generating: view.generating,
@@ -1249,8 +1249,8 @@ export const pluginApi = {
     loggedNetwork("plugin_download", { host: logHost(url) },
       () => invoke<string>("plugin_download", { url, expectSha256 }),
       (b64) => ({ base64Chars: b64.length })),
-  sendEmoji: (friendId: string, dataUrl: string) =>
-    invoke<string>("message_send_emoji", { friendId, dataUrl }),
+  sendEmoji: (friendId: string, dataUrl: string, label: string) =>
+    invoke<string>("message_send_emoji", { friendId, dataUrl, label }),
 };
 
 // ---------------------------------------------------------------------------

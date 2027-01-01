@@ -1,5 +1,5 @@
 // 思考档位（2026-12-27 定版）：模型有档位才显示，用户选，不替用户默认烧钱。
-// DeepSeek reasoning_effort: none/low/high/max（high 为模型默认）；絮语默认关闭。
+// DeepSeek reasoning_effort: none/low/high/max（high 为模型默认）；未设置跟模型默认走高档，按钮如实显示。
 export type ThinkingEffort = "none" | "low" | "high" | "max";
 
 export const THINKING_EFFORT_OPTIONS: Array<{
@@ -15,7 +15,8 @@ export const THINKING_EFFORT_OPTIONS: Array<{
 ];
 
 export function normalizeThinkingEffort(raw: unknown): ThinkingEffort {
-  return raw === "low" || raw === "high" || raw === "max" ? raw : "none";
+  // 未设置/非法 = 模型默认高档（功能实际默认），只有显式 "none" 才是关闭。
+  return raw === "none" || raw === "low" || raw === "max" ? raw : "high";
 }
 
 /** 模型是否支持思考档位：主流思考模型族（请求参数按族兼容，见 router.rs）。
