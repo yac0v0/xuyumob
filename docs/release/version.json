@@ -1,8 +1,8 @@
 {
-  "version": "1.0.42",
-  "versionCode": 1000052,
+  "version": "1.0.43",
+  "versionCode": 1000053,
   "apkUrl": "https://github.com/yac0v0/xuyumob/releases/download/v1.0.36/xuyu-1.0.36-arm64.apk",
   "sha256": "81eddf391d0c3c28d4544a5fcf4ed859923e57d138c6cee5e094d700827e053e",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.42：气泡底输出 Token 恢复（开关控制）/占用明细下拉收回/人设页修改模型入口/日志诊断 ZIP 导出到 Download/Xuyu/MCP 只读口子（默认关、回环+令牌、核心不可改）。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.43：气泡底本条消耗改输入+输出总计/上下文占用用 API 真实输入校准/Token K 改 1000 进制。"
 }

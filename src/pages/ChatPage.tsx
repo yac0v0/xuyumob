@@ -175,11 +175,19 @@ export function computeContextOccupancy(args: {
   ctxTotal: number | null;
   liveUsage: LiveUsage | null;
   typingTokens: number;
+  /** 上一轮 API 真实输入（promptTokens）：本地组装估算按中文 1 字=1 Token
+   *  虚高约五成，有真实值时以它为占用基准校准；无则回退本地估算。 */
+  lastApiInput?: number | null;
 }): number | null {
-  const { ctxTotal, liveUsage, typingTokens } = args;
-  if (liveUsage) return Math.max(ctxTotal ?? 0, liveUsage.input) + liveUsage.output;
-  if (ctxTotal == null) return null;
-  return ctxTotal + Math.max(0, typingTokens);
+  const { ctxTotal, liveUsage, typingTokens, lastApiInput } = args;
+  if (liveUsage) return liveUsage.input + liveUsage.output;
+  // 守卫：真实输入与本地估算量级对不上（人设刚大改/旧数据）时不校准，
+  // 避免占用条被陈旧 usage 带偏；量级相符才以真实输入为基准。
+  const calibrated = lastApiInput != null && lastApiInput > 0 &&
+    (ctxTotal == null || (lastApiInput < ctxTotal && lastApiInput > ctxTotal * 0.3));
+  const base = calibrated ? lastApiInput : ctxTotal;
+  if (base == null) return null;
+  return base + Math.max(0, typingTokens);
 }
 
 /** 输入估算（仅占用条打字时叠加，明示估算）：中文约 0.75 token/字。 */
@@ -416,7 +424,7 @@ interface MessageBubbleProps {
   myAvatar: string | null;
   friendName: string;
   showThinking: boolean;
-  /** 设置「气泡下 Token 显示」：开则组尾气泡下显本条输出 Token（认 API usageOutput） */
+  /** 设置「气泡下 Token 显示」：开则组尾气泡下显本条消耗总计（输入+输出，认 API usage） */
   showTokenUsage: boolean;
   /** 整组思考（后端记在组末行 meta）：只在组首行、正文上方渲染，不夹在分条之间 */
   groupThinking: string | null;
@@ -735,11 +743,11 @@ const MessageBubble = memo(function MessageBubble({
               ) : null}
             </>
           ) : null}
-          {/* 气泡底单条输出 Token：受设置开关控制，只显输出、不弹窗；
-              服务商未返回 usageOutput 时不编数字、不显示 */}
-          {!mine && isGroupLast && showTokenUsage && row.usageOutput != null ? (
+          {/* 气泡底本条消耗：输入+输出总计（认 API usage），受设置开关
+              控制、不弹窗；服务商未返回 usage 时不编数字、不显示 */}
+          {!mine && isGroupLast && showTokenUsage && (row.usageTotal != null || row.usageInput != null || row.usageOutput != null) ? (
             <span className="msg-usage" data-testid={`msg-usage-${row.id}`}>
-              输出 {formatTokens(row.usageOutput)} Token
+              本条消耗 {formatTokens(row.usageTotal ?? (row.usageInput ?? 0) + (row.usageOutput ?? 0))} Token（输入 {formatTokens(row.usageInput ?? 0)} · 输出 {formatTokens(row.usageOutput ?? 0)}）
             </span>
           ) : null}
         </div>
@@ -2173,6 +2181,7 @@ export function ChatPage({
         ctxTotal: ctxUsage ? ctxUsage.totalTokens : null,
         liveUsage,
         typingTokens,
+        lastApiInput: [...bubbles].reverse().find((b) => b.row.friendId === friendId && b.row.role === "assistant" && b.row.usageInput != null)?.row.usageInput ?? null,
       }),
       spentTotal: cumulative.used,
       typingTokens,

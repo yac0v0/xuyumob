@@ -8,8 +8,8 @@ export function clampNumStr(raw: string, min: number, max: number): string {
 }
 
 /**
- * Token 数字统一格式（全仓唯一口径，1.0.14 起 1024 进制）：
- * <1024 原样整数；≥1024 → K（262144 → 256K，与模型窗口标注一致），
+ * Token 数字统一格式（全仓唯一口径，1000 进制）：
+ * <1000 原样整数；≥1000 → K（12349 → 12.3K），
  * 再上 M/G/T；一位小数、尾零去掉。null/undefined → —。
  * 只用于展示；输入框里的可编辑值保持原始数字。
  */
@@ -19,9 +19,9 @@ export function formatTokens(n: number | null | undefined): string {
   let v = Math.abs(n);
   const units = ["", "K", "M", "G", "T"];
   let i = 0;
-  // 进位边界：1023.95K 一位小数会舍成 1024.0K，必须升档为 1M（1023.95 同理升 1K）
-  while (v >= 1023.5 && i < units.length - 1) {
-    v /= 1024;
+  // 进位边界：999.95K 一位小数会舍成 1000.0K，必须升档为 1M（999.95 同理升 1K）
+  while (v >= 999.5 && i < units.length - 1) {
+    v /= 1000;
     i++;
   }
   if (i === 0) return `${sign}${Math.round(v)}`;
